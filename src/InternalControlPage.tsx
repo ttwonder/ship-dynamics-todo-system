@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { RelatedSaveActions, type RelatedSaveRecovery } from './RelatedSaveRecovery';
 import type { AppData, InternalControlCase, InternalControlFilters, InternalControlReportSource, TaskPriority, UserAccount, Vessel } from './types';
 import { pdfVesselDisplayName, vesselDisplayName, vesselSelectionDisplayName } from './vesselDisplay';
 import { richTextToPlainText } from './richText';
@@ -60,6 +61,7 @@ type Props = {
   requireItemLease?: (sectionKey:string)=>boolean;
   releaseItemLease?: (sectionKey:string)=>Promise<boolean>;
   activeItemLeaseKey?: string;
+  recovery?: RelatedSaveRecovery;
 };
 
 const emptyFilters = (selection: ReturnType<typeof defaultInternalControlVesselSelection>): InternalControlFilters => ({
@@ -75,7 +77,7 @@ const optionList = (values: string[]): MultiOption[] => values.filter(Boolean).m
 const unique = (values: string[]) => Array.from(new Set(values.filter(Boolean)));
 const priorityClass = (priority: TaskPriority) => priority === '急' ? 'urgent' : priority === '高' ? 'high' : priority === '中' ? 'mid' : 'low';
 
-export default function InternalControlPage({ editorOnly=false, loadCase, data, user, vessels, canCreate, canEdit, canClose, canDelete, canExport, authorizationEpoch, requestedCaseId, onRequestedCaseHandled, onCreate, onUpdate, onWithdrawTaskSync, onDelete, onBatchClose, onBatchDelete, onOpenTask, claimItemLease, requireItemLease, releaseItemLease, activeItemLeaseKey }: Props) {
+export default function InternalControlPage({ recovery, editorOnly=false, loadCase, data, user, vessels, canCreate, canEdit, canClose, canDelete, canExport, authorizationEpoch, requestedCaseId, onRequestedCaseHandled, onCreate, onUpdate, onWithdrawTaskSync, onDelete, onBatchClose, onBatchDelete, onOpenTask, claimItemLease, requireItemLease, releaseItemLease, activeItemLeaseKey }: Props) {
   const [subpage, setSubpage] = useState<Subpage>('open');
   const [analysisSelection, setAnalysisSelection] = useState<InternalControlAnalysisSelection>({ dimension: 'category', interval: 'month', focusKey: '' });
   const [filters, setFilters] = useState<InternalControlFilters>(() => emptyFilters(defaultInternalControlVesselSelection(user, vessels)));
@@ -115,7 +117,6 @@ export default function InternalControlPage({ editorOnly=false, loadCase, data, 
     item=>item.closedDate,
   );
   const paged = paginateItems(filtered, page, 30);
-  const stats = buildInternalControlStats(filtered, vessels, vesselSelectionDisplayName);
   const canSelectCases=subpage!=='stats'&&((subpage==='open'&&canClose)||canDelete||canExport);
   const selectableCases=canSelectCases?filtered:[];
   const selectableCaseIdsKey=selectableCases.map(item=>item.id).join('\u0000');
@@ -277,8 +278,12 @@ export default function InternalControlPage({ editorOnly=false, loadCase, data, 
     if(next!=='closed'&&(columnSort==='closed-date-asc'||columnSort==='closed-date-desc'))setColumnSort('created-desc');
   };
 
+  const caseRecovery=editing&&recovery?.sectionKey===internalControlEditLockKey(editing.id)
+    ?<RelatedSaveActions recovery={recovery} onFinish={()=>{setEditing(null);setEditingTaskSyncVersion(null);}}/>:null;
+  const batchRecovery=closureSelection&&recovery?.sectionKey===internalControlEditLockKey(closureSelection.ids[0])
+    ?<RelatedSaveActions recovery={recovery} onFinish={()=>{batchSelection.current=null;setSelectedCaseIds([]);setClosureSelection(null);}}/>:null;
   const caseEditor=visibleEditing&&editing?<CaseEditModal
-      item={editing} data={data} vessels={vessels}
+      item={editing} data={data} vessels={vessels} recovery={caseRecovery}
       canEdit={canEdit&&editorWritable} canClose={canClose&&editorWritable} canDelete={canDelete&&editorWritable}
       showWithdrawSync={Boolean(canEdit&&editingTaskSyncVersion)} canWithdrawSync={canWithdrawSync} withdrawSyncReason={withdrawSyncReason}
       close={() => void closeEditor()}
@@ -336,12 +341,12 @@ export default function InternalControlPage({ editorOnly=false, loadCase, data, 
         </tr>;
       })}</tbody></table></div>
       {!filtered.length && <div className="empty-state">目前篩選條件沒有案件</div>}<PaginationControls page={paged.page} pageCount={paged.pageCount} total={paged.total} from={paged.from} to={paged.to} onPageChange={setPage} ariaLabel="內控異常分頁"/>
-    </section> : <InternalControlStatsView stats={stats} cases={filtered} vessels={vessels} fromDate={filters.fromDate} toDate={filters.toDate} filterSummary={analyticsFilterSummary} selection={analysisSelection} onSelectionChange={setAnalysisSelection} formatVesselName={vesselSelectionDisplayName}/>}
+    </section> : <InternalControlStatsView stats={buildInternalControlStats(filtered, vessels, vesselSelectionDisplayName)} cases={filtered} vessels={vessels} fromDate={filters.fromDate} toDate={filters.toDate} filterSummary={analyticsFilterSummary} selection={analysisSelection} onSelectionChange={setAnalysisSelection} formatVesselName={vesselSelectionDisplayName}/>}
 
     <section className="internal-control-print print-only"><h1>內控異常{ subpage === 'open' ? '未完清單（所選項目）' : subpage === 'closed' ? '結案清單（所選項目）' : '統計報告'}</h1><p>{printSummary}｜共 {printCases.length} 件｜匯出人 {user.name}｜{formatTaipeiDateTime(new Date())}</p>{subpage === 'stats' ? <InternalControlStatsView stats={buildInternalControlStats(printCases, vessels, pdfVesselDisplayName)} cases={printCases} vessels={vessels} fromDate={filters.fromDate} toDate={filters.toDate} filterSummary={analyticsFilterSummary} selection={analysisSelection} onSelectionChange={setAnalysisSelection} formatVesselName={pdfVesselDisplayName} printMode/> : <InternalControlPrintList cases={printCases} vessels={vessels}/>}</section>
 
     {visibleBatch && <BatchCreateModal data={data} user={user} vessels={vessels} close={() => setBatchOpen(false)} save={async (items, projections) => { if (await onCreate(items, data.revision, projections)) { setBatchOpen(false); return true; } return false; }}/>}
     {caseEditor}
-    {closureSelection&&closureSelection.epoch===authorizationEpoch&&closureSelection.userId===user.id&&subpage==='open'&&canClose&&<InternalControlCloseDateDialog count={closureSelection.ids.length} minDate={closureSelection.minDate} busy={batchClosing} readOnly={itemLeaseEnforced&&activeItemLeaseKey!==internalControlEditLockKey(closureSelection.ids[0])} onCancel={async()=>{if(releaseItemLease&&!await releaseItemLease(internalControlEditLockKey(closureSelection.ids[0])))return;batchSelection.current=null;setClosureSelection(null);}} onConfirm={date=>void closeSelectedCases(date)}/>}
+    {closureSelection&&closureSelection.epoch===authorizationEpoch&&closureSelection.userId===user.id&&subpage==='open'&&canClose&&<InternalControlCloseDateDialog recovery={batchRecovery} count={closureSelection.ids.length} minDate={closureSelection.minDate} busy={batchClosing} readOnly={itemLeaseEnforced&&activeItemLeaseKey!==internalControlEditLockKey(closureSelection.ids[0])} onCancel={async()=>{if(releaseItemLease&&!await releaseItemLease(internalControlEditLockKey(closureSelection.ids[0])))return;batchSelection.current=null;setClosureSelection(null);}} onConfirm={date=>void closeSelectedCases(date)}/>}
   </section>;
 }

@@ -3,8 +3,8 @@ import {installShipInternalControlFixture} from './ship-internal-control-local-f
 /** Current mounted App prerequisites, installed only in disposable local SQL.
  * Reuse the admitted browser authority + public revision fixture, not a partial
  * migration chain whose default authority is incompatible with scoped reads. */
-export async function installTrackingBrowserMigrations(db){
- await installShipInternalControlFixture(db,'isolated-record-ui-qa');
+export async function installTrackingBrowserMigrations(db,options){
+ await installShipInternalControlFixture(db,'isolated-record-ui-qa',options);
  await db.exec(fs.readFileSync('supabase/migrations/20260924160000_tracking_records.sql','utf8'));
 }
 

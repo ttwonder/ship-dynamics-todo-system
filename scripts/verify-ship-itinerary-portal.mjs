@@ -380,8 +380,8 @@ try {
   assert.ok(portal.includes(blankConfirm), 'blank start must show the exact destructive-change warning');
   assert.ok(startEditingBlock.indexOf(blankConfirm) >= 0 && startEditingBlock.indexOf(blankConfirm) < startClaimIndex, 'declining blank start must cancel before claiming a lease or changing a draft');
   assert.match(startEditingBlock, /mode === 'blank'[\s\S]*deleteItineraryDraft[\s\S]*else if \(saved/, 'confirmed blank start must clear the prior local record instead of restoring it');
-  assert.match(startEditingBlock, /dirty: mode === 'blank' \? false : Boolean\(saved\)/, 'blank start must remain clean while latest-mode draft semantics stay unchanged');
-  assert.doesNotMatch(startEditingBlock, /restoredDraft/, 'blank-start cleanup must not alter latest-mode restore bookkeeping');
+  assert.match(startEditingBlock, /let restored = false;[\s\S]*mode === 'blank'[\s\S]*else if \(saved\)[\s\S]*找到本機草稿，是否恢復？[\s\S]*draft = saved\.document;[\s\S]*restored = true;[\s\S]*dirty: restored,/, 'blank and declined drafts must stay clean; only an accepted restore starts dirty');
+  assert.match(startEditingBlock, /saved\.baseRevision !== editingBase\.revision[\s\S]*baseRevision: saved\.baseRevision[\s\S]*dirty: false, readOnly: true, remoteUpdated: true/, 'a different revision must preserve the old draft as read-only, not assign a new baseline');
   assert.match(portal, />簡要說明<\/button>/, 'the ship-name picker must expose the instructions button');
   const briefButtonIndex = portal.indexOf('>簡要說明</button>');
   const vesselLabelIndex = portal.indexOf('<label htmlFor="ship-vessel-select">船名</label>');

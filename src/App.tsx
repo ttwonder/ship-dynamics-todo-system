@@ -150,7 +150,10 @@ type CreationDraftRecord={leaseOwnerId:string;task:TaskItem};
 type SavePhase='saved'|'dirty'|'queued'|'saving'|'error';
 type SaveToast={id:number;kind:'success'|'info'|'warning'|'error';title:string;detail:string};
 type CloudBlockLockGuard={section_key:string;locked_by:string};
-type RelatedMutationEditorHandoff=DurableRelatedMutationHandoff&{discardRejected?:()=>Promise<boolean>;reconcile?:()=>Promise<void>;recovered?:boolean};
+type RelatedMutationEditorHandoff=DurableRelatedMutationHandoff&{
+  discardRejected?:()=>Promise<boolean>;reconcile?:()=>Promise<void>;recovered?:boolean;
+  committed?:boolean;recoveryMessage?:string;
+};
 import { BrowserAuthorityError, readBrowserAuthority, sameAuthority, authorityConfig, authorityFloorIdentity, readBoundCloudData, assertAuthorityAdmission, assertAuthorityBridge, type BrowserAuthority } from './cloudSourceAuthority';
 
 type PendingCloudSaveIntent={shore?:ShoreCommand;onRecordPrepared?:(attempt:TrackingRecordAttempt)=>void;authority?:BrowserAuthority;authorityOwner:BrowserAuthority|null;handoverReadRevision?:number;snapshot:AppData;baseSnapshot:AppData|null;token:ReturnType<ReturnType<typeof createAsyncConfigCoordinator>['begin']>;savedBy:string;actorUserId:string;identityGeneration:number;lockGuards:CloudBlockLockGuard[];isCurrent:()=>boolean;canSubmit:()=>boolean;renderRebase:boolean;visibleBaseline:AppData|null};
@@ -860,7 +863,13 @@ export default function App() {
     return[...new Map(guards.map(guard=>[`${guard.section_key}|${guard.locked_by}`,guard])).values()];
   };
   const enqueueCloudSave = (snapshot: AppData,isCurrent:()=>boolean=()=>true,renderRebase=true,canSubmit:()=>boolean=isCurrent,handoverReadRevision?:number,authoritySave?:{binding:BrowserAuthority;base:AppData},onRecordPrepared?:(attempt:TrackingRecordAttempt)=>void,shore?:ShoreCommand): Promise<void> => {
-    if(!isCurrent()||(relatedMutationHandoffMatchesCurrent(activeEditLockRef.current)&&!mutationLeaseIsOwned(activeEditLockRef.current!.sectionKey)))return Promise.reject(new StaleAsyncConfigError());
+    if(!isCurrent())return Promise.reject(new StaleAsyncConfigError());
+    if(relatedMutationHandoffMatchesCurrent(activeEditLockRef.current)){
+      const sectionKey=activeEditLockRef.current!.sectionKey;
+      // Do not turn retained optimistic case data into a fresh command via
+      // autosave or a navigation flush. Only its original dispatch may enqueue.
+      if(!mutationLeaseIsOwned(sectionKey)||(sectionKey.startsWith('internal-control:')&&(!onRecordPrepared||!relatedMutationHandoffInFlight.current?.pending)))return Promise.reject(new StaleAsyncConfigError());
+    }
     const requestConfig=getSupabaseConfig();
     if (!requestConfig||!hasCurrentCloudIdentity()) return Promise.reject(new Error('雲端工作區 identity 已變更'));
     const requestToken=configIoCoordinator.current.begin(requestConfig);
@@ -945,7 +954,9 @@ export default function App() {
               // A cross-source intent was prepared against complete snapshots.
               let commandReadScope:RecordReadScope=authorityTransition?'full':recordReadScope.current;
               const readCommandBase=async(config:ResolvedSupabaseConfig)=>{
-                const read=()=>pending.authority?readBoundCloudData(config,pending.authority,undefined,undefined,commandReadScope):fetchCloudData(config,undefined,undefined,commandReadScope);
+                const read=()=>runCloudSaveQueueRpc('核對保存基線',signal=>pending.authority
+                  ?readBoundCloudData(config,pending.authority,signal,undefined,commandReadScope)
+                  :fetchCloudData(config,signal,undefined,commandReadScope),30_000);
                 let snapshot=await read();
                 if(!base||commandConfig.readMode!=='scoped-v1'||commandReadScope==='full'||isMorningRecordScope(commandReadScope))return snapshot;
                 // Home keeps only two status logs. A peer append can move a
@@ -1013,7 +1024,7 @@ export default function App() {
                         pending.onRecordPrepared?.({operationId,operations:clone(operations),savedBy,actorId:actorUserId,actorGuard:clone(actorGuard),authorizationGuard:strictAuthorizationGuard?clone(strictAuthorizationGuard):null,guards:clone(guards),scope:commandReadScope,authority:pending.authority,visibleSnapshot:clone(liveData.current)});
                         const receipt=await runCloudBlockPatchWithReceipt({
                           operationId,
-                          submit:async id=>{if(!canSubmit())throw new StaleAsyncConfigError();if(pending.authority)await assertAuthorityAdmission(token.config,pending.authority);assertOperationCurrent();return configIoCoordinator.current.run(token,getSupabaseConfig,()=>runCloudSaveQueueRpc(
+                          submit:async id=>{if(!canSubmit())throw new StaleAsyncConfigError();const binding=pending.authority;if(binding)await runCloudSaveQueueRpc('核對保存權限',signal=>assertAuthorityAdmission(token.config,binding,signal));assertOperationCurrent();return configIoCoordinator.current.run(token,getSupabaseConfig,()=>runCloudSaveQueueRpc(
                             'compact 原子區塊保存',
                             signal=>applyCloudBlockPatchV2(id,operations,savedBy,actorUserId,actorGuard,strictAuthorizationGuard,guards,commandConfig,signal),
                             12_000,
@@ -2239,11 +2250,34 @@ export default function App() {
     if(lock.sectionKey!==sectionKey)return false;
     const handoff=relatedMutationHandoffInFlight.current;
     if(relatedMutationHandoffMatchesCurrent(lock)){
-      if(handoff?.discardRejected&&!handoff.pending){if(!await handoff.discardRejected())return false;}
+      if(handoff?.discardRejected&&!handoff.pending&&!handoff.confirmed){if(!await handoff.discardRejected())return false;}
       else return releaseCurrentEditLock();
     }
     if(lock.status==='owned'&&!await ensureCloudDurableBeforeLeaseRelease(sectionKey))return false;
     return releaseCurrentEditLock();
+  };
+  const editorRecovery=():import('./RelatedSaveRecovery').RelatedSaveRecovery|undefined=>{
+    const handoff=relatedMutationHandoffInFlight.current;
+    if(!handoff||handoff.pending||!relatedMutationHandoffMatchesCurrent(activeEditLock)
+      ||!handoff.lease.sectionKey.startsWith('internal-control:')||(!handoff.discardRejected&&!handoff.reconcile))return;
+    const sectionKey=handoff.lease.sectionKey;
+    const current=()=>relatedMutationHandoffInFlight.current===handoff&&relatedMutationHandoffMatchesCurrent(activeEditLockRef.current);
+    return {sectionKey,busy:cloudSyncing,confirmed:handoff.confirmed,committed:Boolean(handoff.committed),
+      rejected:Boolean(handoff.discardRejected),message:handoff.recoveryMessage,
+      resolve:async()=>{
+        if(!current()||cloudSyncInFlight.current||cloudSaveInFlight.current)return false;
+        try{
+          const discard=Boolean(handoff.discardRejected&&!handoff.confirmed);
+          if(!discard&&!handoff.confirmed)await handoff.reconcile?.();
+          // A failed retry may just have become a rejection. Discard requires
+          // a separate, deliberate click and confirmation, never this retry.
+          if(!current()||(!handoff.confirmed&&!discard))return false;
+          return await releaseExclusiveItemLease(sectionKey);
+        }catch(error){
+          if(current()){handoff.recoveryMessage=cloudErrorMessage(error);setRelatedMutationHandoffVersion(v=>v+1);}
+          return false;
+        }
+      }};
   };
   const mutateVesselWithLease=async(vesselId:string,label:string,action:string,detail:string,updater:(vessel:Vessel,draft:AppData)=>string|void)=>{
     const sectionKey=`vessel:${vesselId}`;
@@ -2842,11 +2876,13 @@ export default function App() {
     );
     const sessionIsCurrent=()=>identityIsCurrent()&&mutationLeaseIsOwned(sectionKey);
     if(!await ensureCloudDurableBeforeLeaseRelease(sectionKey))return false;
+    const caseEditor=sectionKey.startsWith('internal-control:');
+    const readRelated=()=>runCloudSaveQueueRpc('核對關聯資料',signal=>fetchCloudData(config,signal),30_000);
     let planningRemote:AppData;
     let plannedLockKeys:string[];
     try{
       const base=confirmedCloudData.current;
-      const remote=await fetchCloudData(config);
+      const remote=await readRelated();
       if(!base||!remote)throw new Error('缺少可信雲端基線');
       if(!sessionIsCurrent())throw new StaleAsyncConfigError();
       assertRemoteExtendsDurableHistory(cloudIdentity(config),base,remote);
@@ -2912,19 +2948,20 @@ export default function App() {
     let durableConfirmed=false;
     const mutationHandoff:RelatedMutationEditorHandoff=createDurableRelatedMutationHandoff(expectedLease,identityIsCurrent,label);
     let preparedRecord:TrackingRecordAttempt|undefined;
+    let appliedSnapshot:AppData|undefined;
     const captureRecord=(record:TrackingRecordAttempt)=>{preparedRecord=clone(record);onRecordPrepared?.(record);};
     const authorityOwner=originalAuthority.current;
     relatedMutationHandoffInFlight.current=mutationHandoff;
     const enableRejectedDiscard=()=>{
-      const rejectedSnapshot=liveData.current;
+      const rejectedSnapshot=caseEditor&&appliedSnapshot?appliedSnapshot:liveData.current;
       mutationHandoff.discardRejected=async()=>{
         if(!identityIsCurrent()||!appDataContentEqual(liveData.current,rejectedSnapshot))return false;
-        if(sectionKey.startsWith('task:')&&!confirm('這次提交未保存，關閉會放棄此表單的未保存修改並讀取最新雲端內容。確定繼續？'))return false;
-        const remote=await fetchCloudData(config);
+        if((sectionKey.startsWith('task:')||caseEditor)&&!confirm('這次提交未保存，關閉會放棄此表單的未保存修改並讀取最新雲端內容。確定繼續？'))return false;
+        const remote=await readRelated();
         if(!remote||!identityIsCurrent()||!appDataContentEqual(liveData.current,rejectedSnapshot))return false;
         assertRemoteExtendsDurableHistory(cloudIdentity(config),confirmedCloudData.current!,remote);
         await releaseRelated();
-        if(!identityIsCurrent())return false;
+        if(!identityIsCurrent()||!appDataContentEqual(liveData.current,rejectedSnapshot))return false;
         if(saveTimer.current){window.clearTimeout(saveTimer.current);saveTimer.current=null;}
         lastCloudRevision.current=remote.revision;
         confirmCloudSnapshot(cloudIdentity(config),remote);
@@ -2941,7 +2978,9 @@ export default function App() {
     };
     try{
       const base=confirmedCloudData.current;
-      const remote=await fetchCloudData(config);
+      // With no additional lease to acquire the planning read was already
+      // under every required lock. The queue still re-reads before CAS.
+      const remote=requests.length?await readRelated():planningRemote;
       if(!base||!remote)throw new Error('缺少可信雲端基線');
       assertBundleActive();
       assertRemoteExtendsDurableHistory(cloudIdentity(config),base,remote);
@@ -2958,6 +2997,7 @@ export default function App() {
       flushSync(()=>setData(remote));
       applied=apply();
       if(!applied){await releaseRelated();return false;}
+      appliedSnapshot=liveData.current;
       if(saveTimer.current){window.clearTimeout(saveTimer.current);saveTimer.current=null;}
       assertBundleActive();
       await enqueueCloudSave(liveData.current,identityIsCurrent,true,sessionIsCurrent,undefined,undefined,captureRecord);
@@ -2974,46 +3014,69 @@ export default function App() {
       if(!released)setCloudStatus(`${label}已保存，但部分關聯鎖將於租期屆滿後自動釋放`);
       return true;
     }catch(error:any){
+      // Both records-v1 routes capture before dispatch. Undo only our
+      // optimistic projection, never the modal's private draft or another edit.
+      if(caseEditor&&applied&&!preparedRecord&&authorityOwner?.source==='records-v1'
+        &&identityIsCurrent()&&originalAuthority.current===authorityOwner&&liveData.current===appliedSnapshot
+        &&confirmedCloudData.current&&pendingCloudData.current.size()===0){
+        const prior=confirmedCloudData.current;
+        applied=false;
+        liveData.current=prior;hasUnsavedWork.current=false;
+        flushSync(()=>setData(prior));
+        setSavePhase('error');
+        setCloudStatus('未送出內控修改，原輸入已保留。請核對後再確認。');
+      }
       // Cancel/Close may dispose a proven rejected operation, never an unknown one.
-      if(applied&&identityIsCurrent()&&error instanceof CloudBlockPatchRejectedError){
+      if(applied&&identityIsCurrent()&&(error instanceof CloudBlockPatchRejectedError||caseEditor&&error instanceof CloudRebaseConflictError)){
         enableRejectedDiscard();
       }
-      if(applied&&identityIsCurrent()&&sectionKey.startsWith('task:')&&preparedRecord){
+      if(applied&&identityIsCurrent()&&(sectionKey.startsWith('task:')||caseEditor)&&preparedRecord){
         // The settled attempt survives lease expiry. Receipt reads need the exact
         // identity, not write authority; a retry needs every original guard again.
         const record=preparedRecord;
+        const subject=caseEditor?'原內控提交':'原要事提交';
+        let committed=error instanceof CloudBlockPatchConfirmedRefreshError&&error.receipt.operationId===record.operationId?error.receipt:undefined;
+        mutationHandoff.committed=Boolean(committed);
         mutationHandoff.reconcile=async()=>{
-          if(mutationHandoff.pending||cloudSyncInFlight.current||cloudSaveInFlight.current)return;
+          if(mutationHandoff.pending||mutationHandoff.confirmed||cloudSyncInFlight.current||cloudSaveInFlight.current)return;
           const current=()=>identityIsCurrent()&&relatedMutationHandoffInFlight.current===mutationHandoff&&originalAuthority.current===authorityOwner;
           const check=()=>{if(!current())throw new StaleAsyncConfigError();};
           if(!current())return;
           const commandConfig=record.authority?authorityConfig(config,record.authority):config;
-          const lookup=(id:string)=>runCloudSaveQueueRpc('確認原要事提交',signal=>getCloudBlockPatchReceipt(id,record.operations,record.savedBy,record.actorId,record.actorGuard,record.authorizationGuard,record.guards,commandConfig,signal),8_000);
+          const lookup=(id:string)=>runCloudSaveQueueRpc(`確認${subject}`,signal=>getCloudBlockPatchReceipt(id,record.operations,record.savedBy,record.actorId,record.actorGuard,record.authorizationGuard,record.guards,commandConfig,signal),8_000);
+          const binding=record.authority;
+          const checkAuthority=async(write:boolean)=>{
+            if(!binding)return;
+            if(write)await runCloudSaveQueueRpc('核對重試權限',signal=>assertAuthorityAdmission(config,binding,signal));
+            else if(!sameAuthority(binding,await runCloudSaveQueueRpc('核對原資料來源',signal=>readBrowserAuthority(config,signal))))throw new BrowserAuthorityError('browser-authority-recovery-stale');
+          };
           cloudSyncInFlight.current=true;setCloudSyncing(true);setCloudWriteBlocked(true);setSavePhase('saving');
           if(saveTimer.current){window.clearTimeout(saveTimer.current);saveTimer.current=null;}
           freezeRelatedMutationDraft(activeEditLockRef.current);
-          setCloudStatus('正在核對原要事提交；尚未確認前不會建立另一筆保存…');
+          setCloudStatus(`正在核對${subject}；尚未確認前不會建立另一筆保存…`);
           try{
-            if(record.authority){const live=await readBrowserAuthority(config);check();if(!sameAuthority(record.authority,live))throw new BrowserAuthorityError('browser-authority-recovery-stale');}
-            let receipt=await lookup(record.operationId);check();
+            await checkAuthority(false);check();
+            let receipt=committed??await lookup(record.operationId);check();
             if(receipt.status==='missing'){
               if(mutationHandoff.discardRejected)throw new Error('原提交已被拒絕；請關閉並確認放棄未保存修改，再從最新資料重新開啟');
-              if(record.authority)await assertAuthorityAdmission(config,record.authority);check();
+              await checkAuthority(true);check();
               const requests=record.guards.map(guard=>({sectionKey:guard.section_key,leaseOwnerId:guard.locked_by,label:guard.section_key})).sort((a,b)=>a.sectionKey.localeCompare(b.sectionKey));
-              const reclaimed=await acquireEditLockBundle(requests,request=>runCloudSaveQueueRpc('重新取得原要事提交鎖',signal=>claimEditLock(request.sectionKey,request.leaseOwnerId,actorName,75,config,signal),8_000),releaseRequest,current);
+              const reclaimed=await acquireEditLockBundle(requests,request=>runCloudSaveQueueRpc(`重新取得${subject}鎖`,signal=>claimEditLock(request.sectionKey,request.leaseOwnerId,actorName,75,config,signal),8_000),releaseRequest,current);
               if(reclaimed.status==='blocked')throw new CloudSaveRecoveryLockConflictError(reclaimed.sectionKey,reclaimed.lockedByName,reclaimed.cleanupFailed);
               if(reclaimed.status==='unavailable')throw reclaimed.error;
               if(reclaimed.status!=='owned')throw new StaleAsyncConfigError();
               try{
                 receipt=await runCloudBlockPatchWithReceipt({operationId:record.operationId,assertCurrent:check,lookup,
                   shouldReconcile:cause=>!(cause instanceof CloudBlockPatchRejectedError||cause instanceof CloudBlockPatchConflictError||cause instanceof StaleAsyncConfigError),
-                  submit:async id=>{check();if(record.authority)await assertAuthorityAdmission(config,record.authority);check();return runCloudSaveQueueRpc('重試原要事提交',signal=>applyCloudBlockPatchV2(id,record.operations,record.savedBy,record.actorId,record.actorGuard,record.authorizationGuard,record.guards,commandConfig,signal),12_000);},
+                  submit:async id=>{check();await checkAuthority(true);check();return runCloudSaveQueueRpc(`重試${subject}`,signal=>applyCloudBlockPatchV2(id,record.operations,record.savedBy,record.actorId,record.actorGuard,record.authorizationGuard,record.guards,commandConfig,signal),12_000);},
                 });
               }finally{await Promise.allSettled(reclaimed.leases.map(releaseRequest));}
             }
             check();
-            const remote=await runCloudSaveQueueRpc('原要事提交權威讀回',signal=>fetchCloudDataRpc(commandConfig,signal,undefined,record.scope),12_000);check();
+            committed=receipt;mutationHandoff.committed=true;
+            const remote=await runCloudSaveQueueRpc(`${subject}權威讀回`,signal=>fetchCloudDataRpc(commandConfig,signal,undefined,record.scope),12_000);check();
             if(!remote||remote.revision<receipt.revision)throw new CloudBlockPatchConfirmedRefreshError(receipt);
+            await checkAuthority(false);check();
             assertRemoteExtendsDurableHistory(cloudIdentity(config),confirmedCloudData.current,remote,record.authority);
             const visible=appDataContentEqual(liveData.current,record.visibleSnapshot)?remote:rebaseDisjointAppData(record.visibleSnapshot,liveData.current,remote,nowIso(),record.actorId);
             check();recordReadScope.current=record.scope;lastCloudRevision.current=remote.revision;confirmCloudSnapshot(cloudIdentity(config),remote);
@@ -3023,15 +3086,16 @@ export default function App() {
             liveData.current=visible;flushSync(()=>setData(visible));
             const same=appDataContentEqual(visible,remote);hasUnsavedWork.current=!same;
             setCloudWriteBlocked(false);setSavePhase(same?'saved':'dirty');
-            setTaskReadOnlyReason('原提交已由雲端確認；關閉後重新開啟，即可繼續更新。提交後另外輸入的文字仍留在本表單，未自動提交');
-            setCloudStatus(same?'原要事提交已保存到雲端並完成核對；請關閉表單後重新開啟以繼續更新':'原要事提交已確認；另有本機修改尚未保存');
-            showSaveToast(same?'success':'warning',same?'原要事提交已保存到雲端':'原提交已確認，仍有修改待保存','原提交只保存一次。表單仍保留供核對；關閉再開啟可繼續更新。');
+            if(!caseEditor)setTaskReadOnlyReason('原提交已由雲端確認；關閉後重新開啟，即可繼續更新。提交後另外輸入的文字仍留在本表單，未自動提交');
+            setCloudStatus(same?`${subject}已保存到雲端並完成核對`:`${subject}已確認；另有本機修改尚未保存`);
+            showSaveToast(same?'success':'warning',same?`${subject}已保存到雲端`:'原提交已確認，仍有修改待保存',caseEditor?'已讀回最新資料，原提交只保存一次。':'原提交只保存一次。表單仍保留供核對；關閉再開啟可繼續更新。');
             await releaseRelated();
           }catch(cause){
             if(!current())return;
-            if(cause instanceof CloudBlockPatchRejectedError||cause instanceof CloudBlockPatchConflictError)enableRejectedDiscard();
+            if(!committed&&(cause instanceof CloudBlockPatchRejectedError||cause instanceof CloudBlockPatchConflictError))enableRejectedDiscard();
             setCloudWriteBlocked(true);setSavePhase('error');
-            const message=`原要事提交尚未安全完成；內容仍保留。${cloudErrorMessage(cause)}`;
+            const message=committed?`雲端已保存，讀回尚未完成。${cloudErrorMessage(cause)}`:`${subject}尚未安全完成；內容仍保留。${cloudErrorMessage(cause)}`;
+            mutationHandoff.recoveryMessage=message;
             setCloudStatus(message);showSaveToast('error','原提交尚未完成',message);
           }finally{cloudSyncInFlight.current=false;setCloudSyncing(false);}
         };
@@ -3043,6 +3107,7 @@ export default function App() {
       });
       if(!applied)await releaseRelated();
       else{
+        if(caseEditor){setCloudWriteBlocked(true);setSavePhase('error');}
         await stopHeartbeat();
         setCloudStatus(`${failureMessage}；關聯鎖保持至租期屆滿`);
         window.setTimeout(clearGuards,80_000);
@@ -4905,7 +4970,7 @@ export default function App() {
     if (cloudSyncInFlight.current) return setCloudStatus('正在同步雲端，請稍候');
     const retained=relatedMutationHandoffInFlight.current;
     if(retained?.reconcile&&!retained.confirmed){
-      if(!relatedMutationHandoffMatchesCurrent(activeEditLockRef.current))return setCloudStatus('原要事提交的身份或工作區已變更；已保留修改，不能在另一工作階段重送');
+      if(!relatedMutationHandoffMatchesCurrent(activeEditLockRef.current))return setCloudStatus('原提交的身份或工作區已變更；已保留修改，不能在另一工作階段重送');
       await retained.reconcile();return;
     }
 
@@ -5640,7 +5705,7 @@ export default function App() {
         markAllRead={()=>setData(previous=>markOwnNotificationsRead(previous,currentUser.id,nowIso()))}
       />}
       {tab==='closed' && <ListPanel title="已結案清單" tasks={closedTasks} statsTasks={closedStatsTasks} data={roleVisibleData} visibleVessels={activeVessels} filters={closedFilters} setFilters={setClosedFilters} fleetTags={fleetTags} userMap={userMap} exportedBy={currentUser.name} columnPreferenceKey={JSON.stringify([cloudWorkspaceIdentity(listBatchConfig),currentUser.id,'closed'])} onEdit={openTask} onPrint={() => print('已結案清單')} batchContext={listBatchContext} onBatchComplete={batchCompleteTasks} onBatchDelete={batchDeleteTasks} canEdit={canEditBusinessContent} canPrint={canExportReports} canComplete={canCloseTasks&&currentUser.role!=='vessel'} canDelete={canDeleteTasks} />}
-      {(tab==='internalControl'||tab==='work') && canAccessTab(currentUser,'internalControl') && <InternalControlPage key={tab} editorOnly={tab==='work'} loadCase={loadInternalControlScope} data={roleVisibleData} user={currentUser} vessels={activeVessels} canCreate={canCreateTasks&&currentUser.role!=='vessel'} canEdit={canEditBusinessContent&&currentUser.role!=='vessel'} canClose={canCloseTasks&&currentUser.role!=='vessel'} canDelete={canDeleteTasks} canExport={canExportReports} authorizationEpoch={authorizationEpoch} requestedCaseId={requestedInternalControlCaseId} onRequestedCaseHandled={()=>setRequestedInternalControlCaseId('')} onCreate={createInternalCases} onUpdate={saveInternalCase} onWithdrawTaskSync={withdrawInternalCaseTaskSync} onDelete={removeInternalCase} onBatchClose={(caseIds,closedDate)=>batchCompleteTasks([],caseIds,closedDate)} onBatchDelete={caseIds=>batchDeleteTasks([],caseIds)} onOpenTask={taskId=>{const task=data.tasks.find(item=>item.id===taskId);if(task)void openTask(task);else alert('關聯要事不存在');}} claimItemLease={claimExclusiveItemLease} requireItemLease={requireMutationLease} releaseItemLease={releaseExclusiveItemLease} activeItemLeaseKey={activeEditLock?.status==='owned'?activeEditLock.sectionKey:''} />}
+      {(tab==='internalControl'||tab==='work') && canAccessTab(currentUser,'internalControl') && <InternalControlPage key={tab} recovery={editorRecovery()} editorOnly={tab==='work'} loadCase={loadInternalControlScope} data={roleVisibleData} user={currentUser} vessels={activeVessels} canCreate={canCreateTasks&&currentUser.role!=='vessel'} canEdit={canEditBusinessContent&&currentUser.role!=='vessel'} canClose={canCloseTasks&&currentUser.role!=='vessel'} canDelete={canDeleteTasks} canExport={canExportReports} authorizationEpoch={authorizationEpoch} requestedCaseId={requestedInternalControlCaseId} onRequestedCaseHandled={()=>setRequestedInternalControlCaseId('')} onCreate={createInternalCases} onUpdate={saveInternalCase} onWithdrawTaskSync={withdrawInternalCaseTaskSync} onDelete={removeInternalCase} onBatchClose={(caseIds,closedDate)=>batchCompleteTasks([],caseIds,closedDate)} onBatchDelete={caseIds=>batchDeleteTasks([],caseIds)} onOpenTask={taskId=>{const task=data.tasks.find(item=>item.id===taskId);if(task)void openTask(task);else alert('關聯要事不存在');}} claimItemLease={claimExclusiveItemLease} requireItemLease={requireMutationLease} releaseItemLease={releaseExclusiveItemLease} activeItemLeaseKey={activeEditLock?.status==='owned'?activeEditLock.sectionKey:''} />}
       {tab==='tracking'&&currentUser.role!=='vessel'&&<TrackingPage key={`${currentUser.id}:${identitySessionGeneration.current}:${cloudWorkspaceIdentity(getSupabaseConfig())}`} data={roleVisibleData} vessels={activeVessels} user={currentUser} workspace={cloudWorkspaceIdentity(getSupabaseConfig())} identity={trackingIdentity()} canCreate={canCreateTasks} canEdit={canEditBusinessContent} canClose={canCloseTasks} canExport={canExportReports} callbacks={{onPrivateDraftChange:onManagementPrivateDraftChange,captureExport:captureTrackingExport,captureStatistics:captureTrackingStatistics,load:loadTrackingScope,claim:claimTrackingEditor,isWritable:trackingEditorIsWritable,submit:submitTracking,release:releaseTracking,discardRejected:discardTrackingRejected,registerNavigationGuard:guard=>{trackingNavigationGuard.current=guard;},openCase:caseId=>{setRequestedInternalControlCaseId(caseId);void navigateToTab('internalControl');}}}/>}
       {tab==='stats' && <DataAnalysisView data={roleVisibleData} vessels={canViewAllVessels?reportVessels:activeVessels} />}
       {tab==='meeting' && <TemporaryMeetingsPage loadMeetings={loadMeetingScope} authorizationEpoch={authorizationEpoch} data={roleVisibleData} visibleVessels={activeVessels} currentUser={currentUser} canExportReports={canExportReports} canCloseTasks={canCloseTasks&&currentUser.role!=='vessel'} onOpenDecisionTask={openMeetingTaskFromMeetingPage} onTransitionDecisionTask={transitionMeetingTaskFromMeetingPage} setData={setData} commit={commit} claimItemLease={claimExclusiveItemLease} requireItemLease={requireMutationLease} releaseItemLease={releaseExclusiveItemLease} runDurableRelatedMutation={runDurableRelatedMutation} activeItemLeaseKey={activeEditLock?.status==='owned'?activeEditLock.sectionKey:''} />}

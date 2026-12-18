@@ -33,8 +33,8 @@ export async function readBrowserAuthority(config:ResolvedSupabaseConfig,signal?
   if(error)throw error; // No missing-RPC/read-error => unmanaged fallback.
   return parseBrowserAuthority(data,config);
 }
-export async function assertAuthorityAdmission(config:ResolvedSupabaseConfig,binding:BrowserAuthority){
-  const latest=await readBrowserAuthority(config);
+export async function assertAuthorityAdmission(config:ResolvedSupabaseConfig,binding:BrowserAuthority,signal?:AbortSignal){
+  const latest=await readBrowserAuthority(config,signal);
   if(!sameAuthority(binding,latest)||!latest.admitted)throw new BrowserAuthorityError('browser-authority-not-admitted');
 }
 export async function readBoundCloudData(config:ResolvedSupabaseConfig,binding:BrowserAuthority,signal?:AbortSignal,confirmed?:AppData,scope:RecordReadScope='full'){

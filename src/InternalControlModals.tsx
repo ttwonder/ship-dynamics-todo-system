@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import type { AppData, InternalControlCase, InternalControlReportSource, TaskItem, TaskPriority, UserAccount, Vessel } from './types';
 import type { InternalControlTaskProjection } from './internalControlData';
 import { isValidInternalControlDate, validateInternalControlCase } from './internalControlWorkflow';
@@ -190,20 +190,20 @@ export function prepareInternalControlEditForSave(draft:InternalControlCase,pend
   return next;
 }
 
-export function InternalControlCloseDateDialog({count,minDate,busy,readOnly=false,onCancel,onConfirm,effect}:{count:number;minDate:string;busy:boolean;readOnly?:boolean;effect?:(date:string)=>string;onCancel:()=>void;onConfirm:(date:string)=>void}) {
+export function InternalControlCloseDateDialog({count,minDate,busy,readOnly=false,onCancel,onConfirm,effect,recovery}:{recovery?:ReactNode;count:number;minDate:string;busy:boolean;readOnly?:boolean;effect?:(date:string)=>string;onCancel:()=>void;onConfirm:(date:string)=>void}) {
   const [date,setDate]=useState('');
   const [error,setError]=useState('');
-  return <div className="modal-backdrop"><form className="modal ic-close-date-modal" role="dialog" aria-modal="true" aria-labelledby="ic-close-date-title" onSubmit={event=>{event.preventDefault();if(busy||readOnly)return;if(!isValidInternalControlDate(date)||date<minDate){setError('請選擇有效的結案日期，且不得早於報告日期。');return;}onConfirm(date);}}>
+  return <div className="modal-backdrop"><form className="modal ic-close-date-modal" role="dialog" aria-modal="true" aria-labelledby="ic-close-date-title" onSubmit={event=>{event.preventDefault();if(busy||readOnly||recovery)return;if(!isValidInternalControlDate(date)||date<minDate){setError('請選擇有效的結案日期，且不得早於報告日期。');return;}onConfirm(date);}}>
     <div className="modal-head"><h2 id="ic-close-date-title">確認結案{count>1?`（${count} 筆）`:''}</h2></div>
     <p>選擇實際結案日期後確認；期望完成日期/DL 不會因此改動。雲端確認成功後才算完成。</p>
     <TrackingLifecycleHint text={effect?.(date) || ''}/>
-    <div className="field"><label htmlFor="ic-close-date">結案日期 *</label><input id="ic-close-date" aria-label="結案日期" type="date" autoFocus required min={minDate} value={date} disabled={busy||readOnly} onChange={event=>{setDate(event.target.value);setError('');}}/></div>
+    <div className="field"><label htmlFor="ic-close-date">結案日期 *</label><input id="ic-close-date" aria-label="結案日期" type="date" autoFocus required min={minDate} value={date} disabled={busy||readOnly||Boolean(recovery)} onChange={event=>{setDate(event.target.value);setError('');}}/></div>
     {error&&<p role="alert">{error}</p>}
-    <div className="modal-actions"><button type="button" className="btn ghost" disabled={busy} onClick={onCancel}>取消結案</button><button type="submit" className="btn green" disabled={busy||readOnly}>{busy?'保存中…':'確認結案'}</button></div>
+    {recovery || <div className="modal-actions"><button type="button" className="btn ghost" disabled={busy} onClick={onCancel}>取消結案</button><button type="submit" className="btn green" disabled={busy||readOnly}>{busy?'保存中…':'確認結案'}</button></div>}
   </form></div>;
 }
 
-export function CaseEditModal({ item, data, vessels, canEdit, canClose, canDelete, showWithdrawSync, canWithdrawSync, withdrawSyncReason, close, save, onWithdrawSync, onDelete }: { item: InternalControlCase; data: AppData; vessels: Vessel[]; canEdit: boolean; canClose: boolean; canDelete: boolean; showWithdrawSync: boolean; canWithdrawSync: boolean; withdrawSyncReason: string; close: () => void; save: (item: InternalControlCase, projection?: InternalControlTaskProjection) => boolean | Promise<boolean>; onWithdrawSync: (item: InternalControlCase) => boolean | Promise<boolean>; onDelete: (item: InternalControlCase) => boolean | Promise<boolean> }) {
+export function CaseEditModal({ recovery, item, data, vessels, canEdit, canClose, canDelete, showWithdrawSync, canWithdrawSync, withdrawSyncReason, close, save, onWithdrawSync, onDelete }: { recovery?: ReactNode; item: InternalControlCase; data: AppData; vessels: Vessel[]; canEdit: boolean; canClose: boolean; canDelete: boolean; showWithdrawSync: boolean; canWithdrawSync: boolean; withdrawSyncReason: string; close: () => void; save: (item: InternalControlCase, projection?: InternalControlTaskProjection) => boolean | Promise<boolean>; onWithdrawSync: (item: InternalControlCase) => boolean | Promise<boolean>; onDelete: (item: InternalControlCase) => boolean | Promise<boolean> }) {
   const linkedTask: TaskItem | undefined = item.linkedTaskId ? data.tasks.find(task => task.id === item.linkedTaskId) : undefined;
   const [draft, setDraft] = useState(item);
   const explainLifecycle = (date?: string) => trackingLifecycleExplanation(data,item.id,{date,createTask:!item.syncToTask && draft.syncToTask});
@@ -229,7 +229,7 @@ export function CaseEditModal({ item, data, vessels, canEdit, canClose, canDelet
   };
   const addLog = () => { const text = logText.trim(); if (!text) return; setDraft(previous => ({ ...previous, status: text, statusLogs: [{ id: uid('client-log'), at: '', by: '', text }, ...previous.statusLogs] })); setLogText(''); };
   const submit = async (value=draft,confirmation='') => {
-    if(!canEdit||savingRef.current||withdrawing)return;
+    if(recovery||!canEdit||savingRef.current||withdrawing)return;
     const candidate=prepareInternalControlEditForSave(value,logText);
     const errors = validateInternalControlCase(candidate);
     if (candidate.syncToTask && !projection.categories.length) errors.push('要事分類');
@@ -256,9 +256,9 @@ export function CaseEditModal({ item, data, vessels, canEdit, canClose, canDelet
   };
   const vessel = vessels.find(entry => entry.id === draft.vesselId);
   return <div className="modal-backdrop"><div className="modal ic-edit-modal" role="dialog" aria-modal="true">
-    <div className="modal-head"><div><h2>更新內控案件</h2><p>{vessel ? vesselDisplayName(vessel) : draft.vesselId}｜{draft.reportDate}｜{draft.reportSource}{draft.linkedTaskId ? '｜已同步要事' : '｜僅內控'}</p></div><button className="btn ghost" disabled={saving||withdrawing} onClick={close}>關閉</button></div>
+    <div className="modal-head"><div><h2>更新內控案件</h2><p>{vessel ? vesselDisplayName(vessel) : draft.vesselId}｜{draft.reportDate}｜{draft.reportSource}{draft.linkedTaskId ? '｜已同步要事' : '｜僅內控'}</p></div><button className="btn ghost" disabled={saving||withdrawing||Boolean(recovery)} onClick={close}>關閉</button></div>
     <TrackingLifecycleHint text={trackingEffect}/>
-    <fieldset disabled={!canEdit||item.isClosed||saving||withdrawing||choosingClosedDate}>
+    <fieldset disabled={!canEdit||item.isClosed||saving||withdrawing||choosingClosedDate||Boolean(recovery)}>
       <div className="grid cols-3"><div className="field"><label>船舶 *</label><select value={draft.vesselId} onChange={event => { const vesselId = event.target.value; change({ vesselId }); setProjection(previous => ({ ...previous, ownerUserIds: defaultOwnerIds(data, vesselId) })); }}>{vessels.map(value => <option key={value.id} value={value.id}>{vesselDisplayName(value)}</option>)}</select></div><div className="field"><label>報告日期 *</label><input type="date" value={draft.reportDate} onChange={event => change({ reportDate: event.target.value })}/></div><div className="field"><label>報告來源 *</label><select value={draft.reportSource} onChange={event => change({ reportSource: event.target.value as InternalControlReportSource })}>{REPORT_SOURCES.map(value => <option key={value}>{value}</option>)}</select></div></div>
       <div className="grid cols-3 ic-case-classification-row"><div className="field"><label>關注程度 *</label><select value={draft.priority} onChange={event => change({ priority: event.target.value as TaskPriority })}>{data.settings.priorities.map(priority => <option key={priority}>{priority}</option>)}</select></div><div className="field"><label>事件分類 *</label><select value={draft.category} onChange={event => change({ category: event.target.value, equipmentSubcategory: event.target.value === '設備故障' ? draft.equipmentSubcategory : undefined })}>{categories.map(category => <option key={category}>{category}</option>)}</select></div><div className="field"><label>設備故障細項{draft.category === '設備故障' ? ' *' : ''}</label><select disabled={draft.category !== '設備故障'} value={draft.equipmentSubcategory || ''} onChange={event => change({ equipmentSubcategory: event.target.value })}><option value="">{draft.category === '設備故障' ? '請選擇' : '不適用'}</option>{data.settings.equipmentFailureSubcategories.map(value => <option key={value}>{value}</option>)}</select></div></div>
       <div className="grid cols-2 ic-case-content-row"><div className="field"><label>事項內容 *</label><textarea value={draft.description} onChange={event => change({ description: event.target.value })}/></div><div className="field"><label>解決計劃／最新狀態 *</label><textarea value={draft.status} onChange={event => change({ status: event.target.value })}/></div></div>
@@ -269,7 +269,7 @@ export function CaseEditModal({ item, data, vessels, canEdit, canClose, canDelet
       {item.isClosed&&<p className="muted">已結案｜結案日期：{item.closedDate||'未記錄'}；如需修改，請先改為未結案。</p>}
     </fieldset>
     <section className="status-history"><h3>狀態歷程</h3>{draft.statusLogs.length ? draft.statusLogs.map(log => <article key={log.id}><b>{log.text}</b><small>{log.at ? formatTaipeiDateTime(log.at) : '尚未保存'}｜{log.by || '目前使用者'}</small></article>) : <p className="muted">尚無狀態紀錄</p>}</section>
-    <div className="modal-actions ic-edit-actions">{showWithdrawSync && <button type="button" className="btn red" disabled={!canWithdrawSync||withdrawing||saving||choosingClosedDate} title={!canWithdrawSync?withdrawSyncReason:undefined} onClick={()=>void withdrawSync()}>{withdrawing?'撤回中…':'撤回同步要事'}</button>}{canDelete && <button className="btn danger" disabled={saving||withdrawing||choosingClosedDate} onClick={async () => { if (confirm(`確定刪除此內控案件${item.linkedTaskId ? '及其關聯要事' : ''}？此操作不可復原。`) && await onDelete(item)) close(); }}>刪除案件</button>}<span/><button className="btn ghost" disabled={saving||withdrawing||choosingClosedDate} onClick={close}>取消</button>{canEdit&&canClose&&<button type="button" className="btn green ic-close-save" disabled={saving||withdrawing||choosingClosedDate} onClick={saveClosedState}>{item.isClosed?'改為未結案':'結案並保存'}</button>}{canEdit && <button className="btn primary" disabled={saving||withdrawing||choosingClosedDate} onClick={()=>void submit()}>{saving?'保存中…':'保存更新'}</button>}</div>
-    {choosingClosedDate&&<InternalControlCloseDateDialog effect={explainLifecycle} count={1} minDate={draft.reportDate} busy={saving} onCancel={()=>setChoosingClosedDate(false)} onConfirm={date=>{if(canClose)void submit({...draft,isClosed:true,closedDate:date});}}/>}
+    {recovery ? (!choosingClosedDate && recovery) : <div className="modal-actions ic-edit-actions">{showWithdrawSync && <button type="button" className="btn red" disabled={!canWithdrawSync||withdrawing||saving||choosingClosedDate} title={!canWithdrawSync?withdrawSyncReason:undefined} onClick={()=>void withdrawSync()}>{withdrawing?'撤回中…':'撤回同步要事'}</button>}{canDelete && <button className="btn danger" disabled={saving||withdrawing||choosingClosedDate} onClick={async () => { if (confirm(`確定刪除此內控案件${item.linkedTaskId ? '及其關聯要事' : ''}？此操作不可復原。`) && await onDelete(item)) close(); }}>刪除案件</button>}<span/><button className="btn ghost" disabled={saving||withdrawing||choosingClosedDate} onClick={close}>取消</button>{canEdit&&canClose&&<button type="button" className="btn green ic-close-save" disabled={saving||withdrawing||choosingClosedDate} onClick={saveClosedState}>{item.isClosed?'改為未結案':'結案並保存'}</button>}{canEdit && <button className="btn primary" disabled={saving||withdrawing||choosingClosedDate} onClick={()=>void submit()}>{saving?'保存中…':'保存更新'}</button>}</div>}
+    {choosingClosedDate&&<InternalControlCloseDateDialog recovery={recovery} effect={explainLifecycle} count={1} minDate={draft.reportDate} busy={saving} onCancel={()=>setChoosingClosedDate(false)} onConfirm={date=>{if(canClose)void submit({...draft,isClosed:true,closedDate:date});}}/>}
   </div></div>;
 }

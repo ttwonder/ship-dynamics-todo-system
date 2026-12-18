@@ -135,6 +135,13 @@ try{
   await call('Emulation.setDeviceMetricsOverride',{width,height:width===390?844:1000,deviceScaleFactor:1,mobile:false});
   assert.ok(await evaluate(`(()=>{const d=document.querySelector('.shore-cases'),r=d.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth+1&&d.scrollWidth<=d.clientWidth+1})()`),'dialog overflow '+width);
  }
+ const search='.shore-cases input[type=search]';
+ await fill(search,'  qa UnReLaTed task  ');
+ await until(()=>evaluate(`document.querySelectorAll('.shore-cases [data-case]').length===1&&!!document.querySelector('.shore-cases [data-case="qa-unrelated-task"]')`),'case-insensitive filtered list');
+ await choose('qa-unrelated-task');
+ await fill(search,'qa-member-task');
+ await until(()=>evaluate(`!!document.querySelector('.shore-cases [data-case="qa-member-task"]')&&!document.querySelector('.shore-cases input:checked')`),'new search clears selection');
+ await fill(search,'qa');
  await choose('qa-unrelated-task');await choose('qa-member-task','qa-v1');
  const peerKey='task:qa-unrelated-task';
  const lease=(await native.observer.query("select claim_ship_dynamics_edit_lock($1,$2,'qa-peer','QA PEER',75) r",[qa.workspace,peerKey])).rows[0].r;

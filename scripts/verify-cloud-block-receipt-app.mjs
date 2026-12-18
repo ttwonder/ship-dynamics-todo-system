@@ -46,7 +46,7 @@ assert.equal((saveSource.match(/uid\('cloud-block-operation'\)/g) || []).length,
 assert.equal((saveSource.match(/await acquireLegacyCloudSaveTurn\(\);/g) || []).length, 1, 'compact/v1 paths must never acquire the whole-state turn');
 
 console.log('cloud_block_receipt_app_wiring=PASS');
-assert.ok(saveSource.includes('assertAuthorityAdmission(token.config,pending.authority)'), 'new submissions validate admission independently');
+assert.match(saveSource,/const binding=pending\.authority;\s*if\(binding\)await runCloudSaveQueueRpc\('核對保存權限',signal=>assertAuthorityAdmission\(token\.config,binding,signal\)\);\s*assertOperationCurrent\(\);/, 'new submissions independently validate the queued binding under a bounded deadline and recheck the actor before writing');
 assert.ok(saveSource.includes('fetchCloudDataRpc(commandConfig,signal,undefined,commandReadScope)') && saveSource.includes("let commandReadScope:RecordReadScope=authorityTransition?'full':recordReadScope.current;"), 'historical receipt readback stays on its original command source and preserves full cross-source coverage');
 assert.ok(saveSource.includes('pending.authorityOwner!==originalAuthority.current'), 'queued snapshots cannot be transplanted across authority adoption');
 

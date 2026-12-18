@@ -10,10 +10,7 @@ const meetingInvolvesUser = (meeting: TemporaryMeeting | undefined, userId: stri
   meeting && ((meeting.trackingUserIds || []).includes(userId) || meeting.responsibleUserIds.includes(userId)),
 );
 
-const taskScopeVessels = (task: TaskItem, visibleVessels: Vessel[]) => {
-  const visibleById = new Map(visibleVessels.map(vessel => [vessel.id, vessel]));
-  return taskVesselIds(task).map(id => visibleById.get(id)).filter((vessel): vessel is Vessel => Boolean(vessel));
-};
+const indexVessels = (vessels: Vessel[]) => new Map(vessels.map(vessel => [vessel.id, vessel]));
 
 export function taskBelongsToUserWorkCenter(
   task: TaskItem,
@@ -21,8 +18,12 @@ export function taskBelongsToUserWorkCenter(
   visibleVessels: Vessel[],
   meetings: TemporaryMeeting[],
 ): boolean {
+  return belongsWithIndex(task, user, indexVessels(visibleVessels), meetings);
+}
+
+function belongsWithIndex(task: TaskItem, user: UserAccount, visibleById: ReadonlyMap<string, Vessel>, meetings: TemporaryMeeting[]): boolean {
   const meeting = task.sourceMeetingId ? meetings.find(item => item.id === task.sourceMeetingId) : undefined;
-  const scopeVessels = taskScopeVessels(task, visibleVessels);
+  const scopeVessels = taskVesselIds(task).map(id => visibleById.get(id)).filter((vessel): vessel is Vessel => Boolean(vessel));
   const assignedToScopedVessel = scopeVessels.some(vessel =>
     vesselResponsibilityIncludes(task,vessel,user),
   );
@@ -36,11 +37,11 @@ export function taskBelongsToUserWorkCenter(
 }
 
 export function selectUserWorkCenterTasks(data: Pick<AppData, 'tasks' | 'meetings' | 'taskDismissals'>, user: UserAccount, visibleVessels: Vessel[]): TaskItem[] {
-  const visibleVesselIds = new Set(visibleVessels.map(vessel => vessel.id));
+  const visibleById = indexVessels(visibleVessels);
   return data.tasks.filter(task => {
     if (isWorkCenterItemDismissed({ taskDismissals: data.taskDismissals || [] }, user.id, 'task', task.id)) return false;
-    if (!taskBelongsToUserWorkCenter(task, user, visibleVessels, data.meetings)) return false;
-    const scopedIds = taskVesselIds(task).filter(id => visibleVesselIds.has(id));
+    if (!belongsWithIndex(task, user, visibleById, data.meetings)) return false;
+    const scopedIds = taskVesselIds(task).filter(id => visibleById.has(id));
     return scopedIds.length ? !taskIsClosedForScope(task, scopedIds) : !task.isClosed;
   });
 }

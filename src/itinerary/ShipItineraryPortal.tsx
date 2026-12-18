@@ -3,7 +3,7 @@ import ShipPortalBrand from '../ShipPortalBrand';
 import { LocalDemoItineraryBackend, type ItineraryLease } from './itineraryCollaboration';
 import { createDemoItineraryDocuments } from './itineraryDemoData';
 import { ITINERARY_DEMO_VESSELS } from './itineraryDemoVessels';
-import { deleteItineraryDraft, deleteItineraryDraftIfUnchanged, itineraryDraftKey, readItineraryDraft, saveItineraryDraft, type ItineraryPendingOperation } from './itineraryDraftStore';
+import { deleteItineraryDraft, deleteItineraryDraftIfUnchanged, itineraryDraftKey, readItineraryDraft, saveItineraryDraft, type ItineraryDraftRecord, type ItineraryPendingOperation } from './itineraryDraftStore';
 import { downloadItineraryWorkbook, downloadItineraryWorkbookWithAlternatives, parseItineraryWorkbook } from './itineraryExcel';
 import { formatItinerarySaveConfirmation, formatRelativeUpdatedAt } from './itineraryTime';
 import { createEmptyItineraryDocument, createItineraryId, type ItineraryDocument } from './itineraryTypes';
@@ -32,6 +32,7 @@ interface EditorState {
   dirty: boolean;
   readOnly: boolean;
   remoteUpdated: boolean;
+  conflictDraft?: ItineraryDraftRecord;
   pendingOperation?: ItineraryPendingOperation;
 }
 
@@ -176,13 +177,15 @@ export default function ShipItineraryPortal() {
   }, [backend, localBackend, cloudBackend, selectedVesselId]);
 
   useEffect(() => {
-    if (!editor?.dirty) return;
+    // A submit persists its own exact document and operation before dispatch.
+    if (!editor?.dirty || editor.pendingOperation) return;
     const key = itineraryDraftKey(editor.draft.workspaceKey, editor.draft.vesselId, draftActorId);
     const timer = window.setTimeout(() => {
+      if (editorRef.current?.session !== editor.session || editorRef.current.draft !== editor.draft || editorRef.current.pendingOperation) return;
       void saveItineraryDraft({ key, workspaceKey: editor.draft.workspaceKey, vesselId: editor.draft.vesselId, actorId: draftActorId, baseRevision: editor.baseRevision, savedAt: new Date().toISOString(), document: editor.draft, pendingOperation: editor.pendingOperation });
     }, 500);
     return () => window.clearTimeout(timer);
-  }, [editor?.draft, editor?.dirty, editor?.baseRevision, draftActorId]);
+  }, [editor?.session, editor?.draft, editor?.dirty, editor?.baseRevision, editor?.pendingOperation, draftActorId]);
 
   useEffect(() => {
     if (!backend || !editor || editor.readOnly) return;
@@ -243,13 +246,29 @@ export default function ShipItineraryPortal() {
     const key = itineraryDraftKey(editingBase.workspaceKey, editingBase.vesselId, draftActorId);
     const saved = await readItineraryDraft(key);
     if (!current()) { await backend.releaseLease(claim.lease); return; }
+    let restored = false;
     if (mode === 'blank') await deleteItineraryDraft(key);
-    else if (saved && saved.baseRevision === editingBase.revision && window.confirm('找到本機草稿，是否恢復？')) {
-      draft = saved.document;
-      pendingOperation = saved.pendingOperation;
+    else if (saved) {
+      if (saved.baseRevision !== editingBase.revision) {
+        // Never silently promote an older draft to the latest CAS baseline.
+        await backend.releaseLease(claim.lease);
+        if (!current()) return;
+        setEditor({ session: {}, draft: saved.document, baseRevision: saved.baseRevision, lease: claim.lease,
+          dirty: false, readOnly: true, remoteUpdated: true, conflictDraft: saved, pendingOperation: saved.pendingOperation });
+        setNotice('');
+        return;
+      }
+      if (window.confirm('找到本機草稿，是否恢復？')) {
+        draft = saved.document;
+        pendingOperation = saved.pendingOperation;
+        restored = true;
+      } else if (!window.confirm('若從最新狀態繼續，下次修改或保存將取代本機草稿。確定繼續？')) {
+        await backend.releaseLease(claim.lease);
+        return;
+      }
     }
     if (!current()) { await backend.releaseLease(claim.lease); return; }
-    setEditor({ session: {}, draft, baseRevision: editingBase.revision, lease: claim.lease, dirty: mode === 'blank' ? false : Boolean(saved), readOnly: false, remoteUpdated: false, pendingOperation });
+    setEditor({ session: {}, draft, baseRevision: editingBase.revision, lease: claim.lease, dirty: restored, readOnly: false, remoteUpdated: false, pendingOperation });
     setNotice('');
   };
 
@@ -261,9 +280,14 @@ export default function ShipItineraryPortal() {
 
   const discardEditor = async () => {
     if (!editor) return;
-    if (editor.dirty && !window.confirm('確定丟棄這份本機草稿？此動作不會改動雲端最新版。')) return;
-    await deleteItineraryDraft(itineraryDraftKey(editor.draft.workspaceKey, editor.draft.vesselId, draftActorId));
-    closeEditor();
+    if ((editor.dirty || editor.conflictDraft) && !window.confirm('確定丟棄這份本機草稿？此動作不會改動雲端最新版。')) return;
+    const current = () => editorRef.current?.session === editor.session;
+    if (editor.conflictDraft) {
+      if (!await deleteItineraryDraftIfUnchanged(editor.conflictDraft, current) && current()) setNotice('無法確認本機草稿是否已變更，已保留草稿。');
+    } else if (editor.dirty) {
+      await deleteItineraryDraft(itineraryDraftKey(editor.draft.workspaceKey, editor.draft.vesselId, draftActorId));
+    }
+    if (current()) closeEditor();
   };
 
   const saveEditor = async () => {
@@ -284,8 +308,14 @@ export default function ShipItineraryPortal() {
     if (!ownsEditor()) return;
     if (result.ok === false) {
       setNotice(saveError(result.code));
-      setEditor(previous => previous ? { ...previous, pendingOperation: result.code === 'unknown-outcome' ? pendingOperation : undefined, readOnly: result.code === 'unknown-outcome' ? previous.readOnly : result.code === 'revision-conflict' || result.code === 'lease-expired' || result.code === 'lease-mismatch' ? true : previous.readOnly, remoteUpdated: result.code === 'revision-conflict' } : previous);
-      if (result.code !== 'unknown-outcome') await saveItineraryDraft({ key: itineraryDraftKey(editor.draft.workspaceKey, editor.draft.vesselId, draftActorId), workspaceKey: editor.draft.workspaceKey, vesselId: editor.draft.vesselId, actorId: draftActorId, baseRevision: editor.baseRevision, savedAt: new Date().toISOString(), document: validation.value });
+      const current = editorRef.current;
+      if (!current || result.code === 'unknown-outcome') return;
+      const conflict = result.code === 'revision-conflict';
+      setEditor({ ...current, pendingOperation: undefined, remoteUpdated: current.remoteUpdated || conflict,
+        readOnly: current.readOnly || conflict || result.code === 'lease-expired' || result.code === 'lease-mismatch' });
+      // A definitive rejection belongs to the submitted operation, not later input.
+      const { draft, baseRevision } = current;
+      await saveItineraryDraft({ key: itineraryDraftKey(draft.workspaceKey, draft.vesselId, draftActorId), workspaceKey: draft.workspaceKey, vesselId: draft.vesselId, actorId: draftActorId, baseRevision, savedAt: new Date().toISOString(), document: draft });
       return;
     }
     const key = itineraryDraftKey(result.document.workspaceKey, result.document.vesselId, draftActorId);
@@ -353,10 +383,13 @@ export default function ShipItineraryPortal() {
   };
 
   const syncLatest = async () => {
-    if (!editor || !backend || !latest) return;
+    if (!editor || !backend || !latest || saving) return;
+    if ((editor.dirty || editor.conflictDraft) && !window.confirm('載入最新版本後，下次修改或保存將取代本機草稿。確定繼續？')) return;
+    const current = () => editorRef.current?.session === editor.session && selectedVesselRef.current === latest.vesselId;
     const claim = localBackend
       ? await localBackend.claimLease(latest.vesselId, { holderId, holderLabel: `船端：${latest.vesselName}` }, 75)
       : await cloudBackend!.claimLease(latest.vesselId, holderId, 75);
+    if (!current()) { if (claim.ok) await backend.releaseLease(claim.lease); return; }
     if (claim.ok === false) { setNotice(`最新版本仍由「${claim.holderLabel}」編輯中。`); return; }
     let editingBase: ItineraryDocument;
     try {
@@ -367,6 +400,7 @@ export default function ShipItineraryPortal() {
       setNotice(error instanceof Error ? error.message : '取得最新 Itinerary 失敗，原草稿已保留。');
       return;
     }
+    if (!current()) { await backend.releaseLease(claim.lease); return; }
     setLatest(previous => selectLatestItineraryDocument(previous, editingBase));
     setEditor({ session: {}, draft: createShipDraft(editingBase, 'latest'), baseRevision: editingBase.revision, lease: claim.lease, dirty: false, readOnly: false, remoteUpdated: false, pendingOperation: undefined });
     setNotice('已載入最新版本；先前草稿仍保留至下一次修改。');

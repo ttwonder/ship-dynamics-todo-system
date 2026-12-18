@@ -14,7 +14,7 @@ import {excelBusinessSnapshot,assertOnlyFormalWrites} from './record-itinerary-e
 // this runner visits ONLY the existing anonymous ship-itinerary.html entry.
 const output=fs.mkdtempSync(path.join(process.env.QA_EVIDENCE_ROOT||os.tmpdir(),'ship-itinerary-excel-'));
 const profile=path.join(output,'chrome-profile'),downloads=path.join(output,'downloads');fs.mkdirSync(downloads);
-const tracerOnly=false,mode=process.argv[2]||'f2';assert.ok(['f2','f3','f4','f5'].includes(mode));
+const tracerOnly=false,mode=process.argv[2]||'f2';assert.ok(['f2','f3','f4','f5','stale-draft','rejected-draft'].includes(mode));
 let qa,browser,ws,sessionId,failure=null,id=0,hold=null,held=null,declineSave=false,vesselName='';
 const pending=new Map(),evidence={label:'真實 UI＋測試資料｜本機 SQL，非正式環境',layer:'original-anonymous-ship-UI/SupabaseJS/private-PGlite-SET-LOCAL-ROLE-anon',tracerOnly,scenarios:[],errors:[],blockedExternal:[],downloads:[],requests:[],dialogs:[]};
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
@@ -68,17 +68,24 @@ try{
   const message=JSON.parse(event.data);if(message.id){const p=pending.get(message.id);if(!p)return;pending.delete(message.id);message.error?p.reject(new Error(message.error.message)):p.resolve(message.result);return;}const p=message.params;
   if(message.method==='Runtime.exceptionThrown')evidence.errors.push(p.exceptionDetails.exception?.description||p.exceptionDetails.text);
   if(message.method==='Page.javascriptDialogOpening'){
+   if(mode==='stale-draft'&&p.type==='confirm'&&p.message==='載入最新版本後，下次修改或保存將取代本機草稿。確定繼續？'){
+    const accept=evidence.dialogs.some(d=>d.message===p.message);
+    evidence.dialogs.push({type:p.type,message:p.message,accept});void call('Page.handleJavaScriptDialog',{accept},message.sessionId);return;
+   }
+   if(p.type==='confirm'&&['stale-draft','rejected-draft'].includes(mode)&&p.message==='找到本機草稿，是否恢復？'){
+    evidence.dialogs.push({type:p.type,message:p.message,accept:true});void call('Page.handleJavaScriptDialog',{accept:true},message.sessionId);return;
+   }
    const isSave=p.type==='confirm'&&p.message==='請確認以下項目：\n1. 上一港名稱已更新；\n2. 報告時間已更新；\n3. 其他需要更新的項目已完整更新。\n\n是否繼續保存並同步？';
    const expected=isSave||(p.type==='confirm'&&p.message==='確定丟棄這份本機草稿？此動作不會改動雲端最新版。')||p.type==='beforeunload';const accept=expected&&!(isSave&&declineSave);evidence.dialogs.push({type:p.type,message:p.message,accept});if(!expected)evidence.errors.push('Unexpected dialog '+p.message);void call('Page.handleJavaScriptDialog',{accept},message.sessionId).catch(e=>evidence.errors.push(e.message));
   }
   if(message.method==='Network.requestWillBeSent'){const url=p.request.url;if(/^https?:/.test(url)&&!url.startsWith(qa.origin+'/'))evidence.blockedExternal.push(new URL(url).origin);if(url.startsWith(qa.origin+'/rest/v1/rpc/')&&p.request.postData)evidence.requests.push({rpc:url.split('/').at(-1),body:JSON.parse(p.request.postData)});}
   if(message.method==='Browser.downloadWillBegin')evidence.downloads.push({...p,state:'started'});
   if(message.method==='Browser.downloadProgress'){const d=evidence.downloads.find(d=>d.guid===p.guid);if(d)Object.assign(d,p);}
-  if(message.method==='Fetch.requestPaused'){const rpc=p.request.url.split('/').at(-1),matches=(hold==='save'&&rpc==='sd_itinerary_save_public'&&p.responseStatusCode===200)||(hold==='status'&&rpc==='sd_itinerary_operation_status_public'&&!p.responseStatusCode)||(hold==='loadB'&&rpc==='sd_itinerary_public_load'&&JSON.parse(p.request.postData||'{}').p_vessel_id==='qa-v2'&&p.responseStatusCode===200);if(matches&&!held){held=p;persist('held-'+hold,{rpc,body:JSON.parse(p.request.postData),responseStatusCode:p.responseStatusCode});}else void call('Fetch.continueRequest',{requestId:p.requestId}).catch(e=>evidence.errors.push(e.message));}
+  if(message.method==='Fetch.requestPaused'){const rpc=p.request.url.split('/').at(-1),matches=(hold==='save'&&rpc==='sd_itinerary_save_public'&&(mode==='rejected-draft'?!p.responseStatusCode:p.responseStatusCode===200))||(hold==='status'&&rpc==='sd_itinerary_operation_status_public'&&!p.responseStatusCode)||(hold==='loadB'&&rpc==='sd_itinerary_public_load'&&JSON.parse(p.request.postData||'{}').p_vessel_id==='qa-v2'&&p.responseStatusCode===200);if(matches&&!held){held=p;persist('held-'+hold,{rpc,body:JSON.parse(p.request.postData),responseStatusCode:p.responseStatusCode});}else void call('Fetch.continueRequest',{requestId:p.requestId}).catch(e=>evidence.errors.push(e.message));}
  });
  const {targetId}=await call('Target.createTarget',{url:'about:blank'},null);({sessionId}=await call('Target.attachToTarget',{targetId,flatten:true},null));await call('Page.enable');await call('Runtime.enable');await call('Network.enable');await call('Network.setBlockedURLs',{urls:['https://*','http://*.supabase.co/*','http://*.supabase.in/*']});await call('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});await call('Browser.setDownloadBehavior',{behavior:'allowAndName',downloadPath:downloads,eventsEnabled:true},null);
  await call('Page.addScriptToEvaluateOnNewDocument',{source:`document.addEventListener('DOMContentLoaded',()=>{const n=document.querySelector('#isolated-qa-label');if(n)n.textContent=${JSON.stringify(evidence.label)};});`});
- await call('Fetch.enable',{patterns:[{urlPattern:'*/rest/v1/rpc/sd_itinerary_save_public',requestStage:'Response'},{urlPattern:'*/rest/v1/rpc/sd_itinerary_operation_status_public',requestStage:'Request'},{urlPattern:'*/rest/v1/rpc/sd_itinerary_public_load',requestStage:'Response'}]});
+ await call('Fetch.enable',{patterns:[{urlPattern:'*/rest/v1/rpc/sd_itinerary_save_public',requestStage:mode==='rejected-draft'?'Request':'Response'},{urlPattern:'*/rest/v1/rpc/sd_itinerary_operation_status_public',requestStage:'Request'},{urlPattern:'*/rest/v1/rpc/sd_itinerary_public_load',requestStage:'Response'}]});
  await call('Page.navigate',{url:qa.origin+'/ship-itinerary.html'});await selectVessel();vesselName=await evaluate("document.querySelector('.ship-latest-heading h2').innerText");evidence.vesselName=vesselName;
  const inputHash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
  const input=async(selector,value)=>{await evaluate(`(()=>{const n=document.querySelector(${JSON.stringify(selector)});if(!n||n.disabled)throw Error('editable input missing');n.focus();n.select();})()`);await call('Input.insertText',{text:value});await key('Tab');await wait(80);};
@@ -86,7 +93,50 @@ try{
  const drafts=()=>evaluate(`new Promise((resolve,reject)=>{const r=indexedDB.open('ship-dynamics-itinerary-drafts-v1',1);r.onsuccess=()=>{const db=r.result;if(!db.objectStoreNames.contains('drafts')){db.close();resolve([]);return;}const t=db.transaction('drafts','readonly'),q=t.objectStore('drafts').getAll();q.onsuccess=()=>{resolve(q.result);db.close();};q.onerror=()=>reject(q.error);};r.onerror=()=>reject(r.error);})`);
  const leaseRows=async()=> (await qa.db.query('select vessel_id,lease_id,holder_session,fencing_token,expires_at from sd_itinerary_leases where expires_at>now()')).rows;
  const caseResult=(name,result)=>{evidence[name]=result;persist(name,result);persist('evidence',evidence);console.log(name,result.verdict||'PASS');};
- if(mode==='f2'){
+ if(mode==='stale-draft'||mode==='rejected-draft'){
+  await openEditor();
+  const formal='QA UNSENT A',later='QA UNSENT B',alternative='QA LATE ALTERNATIVE';
+  await input(await markInput(initialDoc.rows[0].portDockName,'early'),formal);
+  await until(async()=>(await drafts())[0]?.document.rows[0]?.portDockName===formal,'real local draft written');
+  const [saved]=await drafts();
+  if(mode==='stale-draft'){
+   // Only the isolated fixture changes its revision; no App setter or draft injection.
+   await evaluate('window.__beforeReload=true');await call('Page.reload');
+   await until(()=>evaluate('!window.__beforeReload&&document.readyState==="complete"'),'new ship page');
+   await qa.db.exec("update sd_itinerary_leases set expires_at=now()-interval '1 second' where vessel_id='qa-v1';update sd_itinerary_documents set revision=revision+1 where vessel_id='qa-v1'");
+   await selectVessel();await openEditor();await wait(850);
+   const [retained]=await drafts();
+   assert.equal(retained?.document.rows[0].portDockName,formal,'opening a newer revision must not replace a local draft');
+   assert.deepEqual(retained,saved);assert.equal((await document()).revision,initialDoc.revision+1);
+   assert.ok(await evaluate("!!document.querySelector('.ship-conflict-banner')"));
+   assert.equal(await evaluate("document.querySelector('.ship-editor-actions .primary').disabled"),true);
+   await click('關閉（保留草稿）');await wait(650);assert.deepEqual((await drafts())[0],saved);
+   await openEditor();assert.equal((await leaseRows()).length,0,'conflict view is not a writer');
+   await click('同步最新');await wait(120);assert.ok((await draftFields()).some(n=>n.value===formal));
+   assert.deepEqual((await drafts())[0],saved);assert.equal((await leaseRows()).length,0);
+   await click('同步最新');await until(async()=>(await text()).includes('取消編輯'),'confirmed load of current revision');
+   assert.ok((await draftFields()).some(n=>n.value===initialDoc.rows[0].portDockName));
+   await click('取消編輯');await wait(650);assert.deepEqual((await drafts())[0],saved,'untouched latest is not a discard');
+   assert.equal(saves(0).length,0);
+  }else{
+   hold='save';await click('保存並同步');await until(()=>held,'hold save request before SQL');
+   assert.equal(JSON.parse(held.request.postData).p_rows[0].portDockName,formal);
+   await qa.db.exec("update sd_itinerary_leases set expires_at=now()-interval '1 second' where vessel_id='qa-v1'");
+   await input(await markInput(formal,'later'),later);
+   await input(await markInput(initialDoc.alternativePlans[0].rows[0].portDockName,'late-alt'),alternative);
+   await wait(850);const [before]=await drafts();assert.equal(before.document.rows[0].portDockName,later);
+   assert.equal(before.document.alternativePlans[0].rows[0].portDockName,alternative);
+   await release();await until(async()=>(await text()).includes('關閉（保留草稿）'),'rejected lease freezes editor');
+   await wait(750);const [retained]=await drafts();
+   assert.equal(retained?.document.rows[0].portDockName,later,'rejection of A must not replace newer draft B');
+   assert.deepEqual(retained.document,before.document);assert.equal(retained.pendingOperation,undefined);
+   await click('關閉（保留草稿）');await wait(200);await openEditor();
+   assert.ok((await draftFields()).some(n=>n.value===later));assert.ok((await draftFields()).some(n=>n.value===alternative));
+   await click('取消編輯');assert.deepEqual(await document(),initialDoc);
+  }
+  await until(async()=>!(await leaseRows()).length,'owned lease released');
+  caseResult(mode,{status:'PASS',layer:evidence.layer});
+ }else if(mode==='f2'){
  await openEditor();await input(await markInput(initialDoc.rows[0].portDockName,'control'),'R4 CONTROL ACK');await wait(700);
  await click('保存並同步');await until(()=>evaluate("!document.querySelector('.ship-editor')"),'ordinary ACK closes');assert.equal((await drafts()).length,0);assert.equal((await document()).rows[0].portDockName,'R4 CONTROL ACK');caseResult('F2-control',{status:'PASS'});
  await openEditor();await input(await markInput('R4 CONTROL ACK','formal'),'R4 FROZEN SUBMIT');hold='save';await click('保存並同步');await until(()=>held,'real SQL ACK held');await assertPending();

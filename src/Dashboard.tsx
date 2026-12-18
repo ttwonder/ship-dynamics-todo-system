@@ -99,9 +99,12 @@ export default function Dashboard({ fleetRisk, user, itineraryActor, itineraryOp
 
   const filterFactsByVessel = new Map(vessels.map(vessel => {
     const vesselTasks = tasks.filter(task => taskHasVessel(task, vessel.id) && !taskIsClosedForVessel(task, vessel.id));
-    const attention = deriveVesselAttention(vessel, vesselAttentionTasks(vesselTasks), abnormalMeetingsForVessel(vessel.id).length > 0, internalControlCases).effective;
+    const attentionTasks = vesselAttentionTasks(vesselTasks);
+    const attentionResult = deriveVesselAttention(vessel, attentionTasks, abnormalMeetingsForVessel(vessel.id).length > 0, internalControlCases);
+    const attention = attentionResult.effective;
     return [vessel.id, {
       id: vessel.id,
+      attentionTasks, attentionResult,
       selfManaged: userCanManageVesselByAssignmentOrDelegation(vessel, user),
       shipType: vessel.shipType.trim(),
       attentionGroup: attentionFilterGroup(attention),
@@ -175,10 +178,7 @@ export default function Dashboard({ fleetRisk, user, itineraryActor, itineraryOp
       <VesselFilterControls showTokyoRisk key={user.id} filters={vesselFilters} shipTypes={shipTypes} supervisors={supervisors} onChange={setVesselFilters} showMeeting={canUseMeetings} supervisorOrder={supervisorOrder} onSaveSupervisorOrder={user.isActive && (user.role==='owner'||user.role==='admin') ? onSaveSupervisorOrder : undefined}/>
     </div>
     {dashboardMode!=='cards'?<Suspense fallback={<div className="itinerary-empty">正在載入 Itinerary 視圖…</div>}><ItineraryDashboard user={user} actor={itineraryActor} operationalFeed={itineraryOperationalFeed} vessels={visible} calendarTaskVessels={vessels} calendarTasks={calendarTasks} displayMode={dashboardMode==='calendar'?'calendar':'table'} onDisplayModeChange={changeItineraryView} selectedVesselIds={dashboardMode==='calendar'?calendarSelected:itinerarySelected} setSelectedVesselIds={dashboardMode==='calendar'?setCalendarSelected:setItinerarySelected}/></Suspense>:<div className="fleet-card-grid">{visible.map(vessel => {
-      const vesselTasks = tasks.filter(task => taskHasVessel(task, vessel.id) && !taskIsClosedForVessel(task,vessel.id));
-      const attentionTasks = vesselAttentionTasks(vesselTasks);
-      const abnormalMeetings = abnormalMeetingsForVessel(vessel.id);
-      const attentionResult = deriveVesselAttention(vessel, attentionTasks, abnormalMeetings.length > 0, internalControlCases);
+      const { attentionTasks, attentionResult } = filterFactsByVessel.get(vessel.id)!;
       const urgent = vesselAttentionPriorityCount(attentionResult, attentionTasks, '急');
       const high = vesselAttentionPriorityCount(attentionResult, attentionTasks, '高');
       const mid = vesselAttentionPriorityCount(attentionResult, attentionTasks, '中');

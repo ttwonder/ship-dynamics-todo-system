@@ -36,15 +36,22 @@ function CaseDialog({data,actorId,tab,load,submit,dismiss,blocked}:Props & {dism
   const ships=useMemo(()=>data.vessels.filter(v=>v.isActive),[data.vessels]);
   const names=useMemo(()=>new Map(ships.map(v=>[v.id,vesselSelectionDisplayName(v)])),[ships]);
   const shipText=(row:Row)=>row.target.kind==='decision'?'未指定船舶':row.ships.map(id=>names.get(id)).join('、');
-  const rows=useMemo(()=>{
+  // Keep graph resolution and rich text conversion out of the keystroke path.
+  const projected=useMemo(()=>{
     const list:Row[]=[];
+    const casesById=new Map<string,AppData['internalControlCases'][number]>();
+    if(kind==='task'||(kind==='tracking'&&vessel))for(const item of data.internalControlCases){
+      const id=item.id;
+      if(!casesById.has(id))casesById.set(id,item); // Preserve first-match display semantics.
+    }
     if(kind==='task')for(const task of data.tasks){
       const ids=taskVesselIds(task),split=usesPerVesselProgress(task);
+      const ic=task.internalControlCaseId&&casesById.get(task.internalControlCaseId);
+      const description=richTextToPlainText(task.description);
       for(const member of split?ids:[undefined]){
         const progress=member?taskProgressForVessel(task,member):task;
-        const ic=task.internalControlCaseId&&data.internalControlCases.find(c=>c.id===task.internalControlCaseId);
         list.push({target:{kind,id:task.id,member,version:task.updatedAt},ships:member?[member]:ids,
-          description:richTextToPlainText(task.description),status:richTextToPlainText(progress.status),closed:progress.isClosed,date:progress.closedDate,
+          description,status:richTextToPlainText(progress.status),closed:progress.isClosed,date:progress.closedDate,
           effect:split?'本船進度，全部完成時同步決議':task.sourceMeetingId?'要事＋會議決議':ic?ic.trackingItemId?'要事＋內控＋跟蹤':'要事＋內控':ids.length>1?'整案（所有列出船舶）':'要事'});
       }
     }else if(kind==='internal-control')for(const c of data.internalControlCases){
@@ -52,7 +59,7 @@ function CaseDialog({data,actorId,tab,load,submit,dismiss,blocked}:Props & {dism
         closed:c.isClosed,date:c.closedDate,effect:`內控${c.linkedTaskId?'＋要事':''}${c.trackingItemId&&c.trackingLinkState!=='invalid'?'＋跟蹤':''}`});
     }else if(vessel)for(const t of data.trackingItems||[]){
       if(isTrackingDeleted(t)||t.vesselId!==vessel)continue;
-      const ic=t.linkState==='active'&&data.internalControlCases.find(c=>c.id===t.linkedCaseId);
+      const ic=t.linkState==='active'&&t.linkedCaseId&&casesById.get(t.linkedCaseId);
       list.push({target:{kind,id:t.id,version:t.updatedAt},ships:[t.vesselId],description:`${t.referenceNo}｜${t.description}`,status:t.progress,
         closed:t.isClosed,date:t.closedDate,engineering:t.kind==='engineering',effect:`${t.kind==='engineering'?'工程':'配件／物料'}${ic?'＋內控':''}${ic&&ic.linkedTaskId?'＋要事':''}`});
     }
@@ -64,10 +71,15 @@ function CaseDialog({data,actorId,tab,load,submit,dismiss,blocked}:Props & {dism
           closed:decision.isClosed===true,date:decision.closedDate,effect:'僅此決議，不關閉會議'});
       }
     }
-    return list.filter(row=>row.closed===closed&&(row.target.kind==='decision'||row.ships.length>0)&&row.ships.every(id=>names.has(id))&&(!vessel||row.ships.includes(vessel))&&
-      [row.description,row.status,row.effect,row.target.id,...row.ships.map(id=>names.get(id))].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
-  },[data,kind,closed,names,query,vessel]);
-  const chosen=rows.filter(row=>selected.includes(keyOf(row)));
+    return list.filter(row=>(row.target.kind==='decision'||row.ships.length>0)&&row.ships.every(id=>names.has(id))&&(!vessel||row.ships.includes(vessel)))
+      .map(row=>({row,search:[row.description,row.status,row.effect,row.target.id,...row.ships.map(id=>names.get(id))].join(' ').toLowerCase()}));
+  },[data,kind,names,vessel]);
+  const rows=useMemo(()=>{
+    const needle=query.trim().toLowerCase();
+    return projected.filter(({row,search})=>row.closed===closed&&search.includes(needle)).map(({row})=>row);
+  },[projected,closed,query]);
+  const selectedKeys=new Set(selected);
+  const chosen=rows.filter(row=>selectedKeys.has(keyOf(row)));
   const stale=chosen.length!==selected.length;
   const reset=()=>{setSelected([]);setDone(false);setMessage('');setCancelled(false);};
   const changeShip=async(id:string)=>{
@@ -108,7 +120,7 @@ function CaseDialog({data,actorId,tab,load,submit,dismiss,blocked}:Props & {dism
       {[false,true].map(value=><button type="button" key={String(value)} className={`btn small ${closed===value?'primary':'ghost'}`} aria-pressed={closed===value} disabled={busy} onClick={()=>{reset();setClosed(value);}}>{value?'已結案／重開':'未結案'}</button>)}
     </div>
     <div className="shore-scroll"><table><thead><tr><th>選取</th><th>船舶</th><th>內容／單號</th><th>狀態</th><th>影響範圍</th></tr></thead>
-      <tbody>{rows.map(row=>{const key=keyOf(row),checked=selected.includes(key);return <tr key={key}>
+      <tbody>{rows.map(row=>{const key=keyOf(row),checked=selectedKeys.has(key);return <tr key={key}>
         <td><input type="checkbox" data-case={row.target.id} data-member={row.target.member||''} aria-label={`${shipText(row)} ${row.description}`} checked={checked} disabled={busy||(!checked&&selected.length>=100)} onChange={()=>{setDone(false);setMessage('');setSelected(checked?selected.filter(k=>k!==key):[...selected,key]);}}/></td>
         <td>{shipText(row)}</td><td>{row.description}</td><td>{row.date||row.status||'—'}</td><td>{row.effect}</td></tr>;})}</tbody></table>
       {!rows.length&&<p>{busy?'讀取中…':kind==='tracking'&&!vessel?'請先選船讀取跟蹤項目。':'沒有符合條件的案件。'}</p>}

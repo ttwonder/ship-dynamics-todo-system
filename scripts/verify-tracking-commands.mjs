@@ -49,7 +49,14 @@ try {
  const {relatedEntityLockKeysForSection}=await vite.ssrLoadModule('/src/collaborationLockPlan.ts');
  assert.ok(relatedEntityLockKeysForSection(state,'internal-control:c1').includes('tracking:s1'),'existing case lease must include linked source');
  assert.doesNotThrow(()=>runTrackingCommand(state,{type:'progress',items:[{id:'s1',expectedUpdatedAt:at,text:'只具進度權'}]},opctx));
- assert.throws(()=>runTrackingCommand(state,{type:'lifecycle',action:'close',date:'2026-09-28',targets:[{entry:'tracking',id:'s1',expectedUpdatedAt:at}]},opctx),/permission/);
+ // Shore-only lifecycle permission does not grant mixed edits, date corrections or raw patches.
+ const shoreClose={type:'lifecycle',action:'close',date:'2026-09-28',targets:[{entry:'tracking',id:'s1',expectedUpdatedAt:at}]};
+ const explicitlyClosed=runTrackingCommand(state,shoreClose,opctx);
+ assert.ok([explicitlyClosed.trackingItems[0],explicitlyClosed.internalControlCases[0],explicitlyClosed.tasks[0]].every(row=>row.isClosed&&row.closedDate===shoreClose.date));
+ assert.throws(()=>runTrackingCommand(explicitlyClosed,{...shoreClose,action:'correct-close-date',date:'2026-09-29'},opctx),/permission/);
+ assert.throws(()=>runTrackingCommand(state,{type:'delivery',items:[{id:'s1',expectedUpdatedAt:at,status:'delivered',date:'2026-09-28',closeOnDelivery:true}]},opctx),/permission/);
+ const shipOnly=structuredClone(state);shipOnly.users.find(u=>u.id===operator.id).role='vessel';
+ assert.throws(()=>runTrackingCommand(shipOnly,shoreClose,opctx),/shore-only/);
  assert.throws(()=>runTrackingCommand(state,{type:'progress',items:[]},ctx()),/selection/);
  assert.throws(()=>runTrackingCommand(state,{type:'progress',items:[{id:'s1',expectedUpdatedAt:'stale',text:'fail'}]},ctx()),/stale/);
  assert.throws(()=>runTrackingCommand(state,{type:'lifecycle',action:'close',date:'2026-09-01',targets:[{entry:'tracking',id:'s1',expectedUpdatedAt:at}]},ctx()),/date/);

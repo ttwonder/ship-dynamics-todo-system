@@ -23,7 +23,7 @@ export function shipInternalControlInput(initial){
   for(const name of ['tasks','internalControlCases','meetings','agendaReports','taskDismissals','notifications','auditLogs'])initial[name]=[];
 }
 
-export async function installShipInternalControlFixture(db,workspace){
+export async function installShipInternalControlFixture(db,workspace,{managed=true}={}){
   await installMorningOracle(db);await db.exec(fs.readFileSync(schedulerSql,'utf8'));
   for(const file of [
     'supabase/migrations/20260904161000_appdata_compact_ack_receipts.sql',
@@ -40,10 +40,12 @@ export async function installShipInternalControlFixture(db,workspace){
   // Synthetic admitted records-v1 control state, not a production cutover claim.
   const wid=(await db.query('select id from sd_workspaces where legacy_key=$1',[workspace])).rows[0]?.id;
   if(!wid)throw Error('QA requires the real fixture workspace mapping');
-  const transition=randomUUID();
-  await db.query('insert into ship_dynamics_quiescence_private.workspaces values($1,$2,$3)',[workspace,wid,transition]);
-  await db.query("insert into ship_dynamics_quiescence_private.transitions values($1,$2,'resumed','{}')",[workspace,transition]);
-  await db.query("insert into ship_dynamics_authority_private.current_v1 values($1,$2,1,'records-v1',$3,$4,'resumed')",[workspace,wid,randomUUID(),transition]);
+  if(managed){
+    const transition=randomUUID();
+    await db.query('insert into ship_dynamics_quiescence_private.workspaces values($1,$2,$3)',[workspace,wid,transition]);
+    await db.query("insert into ship_dynamics_quiescence_private.transitions values($1,$2,'resumed','{}')",[workspace,transition]);
+    await db.query("insert into ship_dynamics_authority_private.current_v1 values($1,$2,1,'records-v1',$3,$4,'resumed')",[workspace,wid,randomUUID(),transition]);
+  }
   if(fs.existsSync(shipInternalControlMigration))await db.exec(fs.readFileSync(shipInternalControlMigration,'utf8'));
   await db.exec(fs.readFileSync('supabase/migrations/20260923120000_ship_internal_control_due_date.sql','utf8'));
 }
