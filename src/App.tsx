@@ -1,6 +1,8 @@
 import { rebindReopenedVesselResponsibilities, changedVesselTeams, handoverReadTargets, applyVesselManagerHandover, canRetainVesselCommonContact, primaryVesselTeam } from './vesselManagerHandover';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
+import ShoreCaseActions from './ShoreCaseActions';
+import { applyShoreCommand, isShoreActor, shoreReadTargets, shoreLockKeys, type ShoreCommand } from './shoreCaseLifecycle';
 import fpmcLogo from './assets/fpmc-logo.png';
 import { createInitialData } from './data/seed';
 import type { AgendaReport, AppData, FilterState, InternalControlCase, MorningReportSnapshot, StatusLog, TaskItem, TaskPriority, TemporaryMeeting, UserAccount, Vessel, VesselAttentionLevel, WeeklyAttentionKey } from './types';
@@ -151,7 +153,7 @@ type CloudBlockLockGuard={section_key:string;locked_by:string};
 type RelatedMutationEditorHandoff=DurableRelatedMutationHandoff&{discardRejected?:()=>Promise<boolean>;reconcile?:()=>Promise<void>;recovered?:boolean};
 import { BrowserAuthorityError, readBrowserAuthority, sameAuthority, authorityConfig, authorityFloorIdentity, readBoundCloudData, assertAuthorityAdmission, assertAuthorityBridge, type BrowserAuthority } from './cloudSourceAuthority';
 
-type PendingCloudSaveIntent={onRecordPrepared?:(attempt:TrackingRecordAttempt)=>void;authority?:BrowserAuthority;authorityOwner:BrowserAuthority|null;handoverReadRevision?:number;snapshot:AppData;baseSnapshot:AppData|null;token:ReturnType<ReturnType<typeof createAsyncConfigCoordinator>['begin']>;savedBy:string;actorUserId:string;identityGeneration:number;lockGuards:CloudBlockLockGuard[];isCurrent:()=>boolean;canSubmit:()=>boolean;renderRebase:boolean;visibleBaseline:AppData|null};
+type PendingCloudSaveIntent={shore?:ShoreCommand;onRecordPrepared?:(attempt:TrackingRecordAttempt)=>void;authority?:BrowserAuthority;authorityOwner:BrowserAuthority|null;handoverReadRevision?:number;snapshot:AppData;baseSnapshot:AppData|null;token:ReturnType<ReturnType<typeof createAsyncConfigCoordinator>['begin']>;savedBy:string;actorUserId:string;identityGeneration:number;lockGuards:CloudBlockLockGuard[];isCurrent:()=>boolean;canSubmit:()=>boolean;renderRebase:boolean;visibleBaseline:AppData|null};
 
 export function selectCreationDraftForQuarantine(input:{ownerUserId:string;leaseOwnerId:string;currentTask:TaskItem|null;latest?:CreationDraftRecord;attempt?:CreationDraftRecord}){
   const retained=input.latest?.leaseOwnerId===input.leaseOwnerId?input.latest.task:input.attempt?.leaseOwnerId===input.leaseOwnerId?input.attempt.task:input.currentTask;
@@ -857,7 +859,7 @@ export default function App() {
     for(const {guard,config:guardConfig} of transientCloudBlockLockGuards.current.values())if(sameCloudConfig(guardConfig,config))guards.push(guard);
     return[...new Map(guards.map(guard=>[`${guard.section_key}|${guard.locked_by}`,guard])).values()];
   };
-  const enqueueCloudSave = (snapshot: AppData,isCurrent:()=>boolean=()=>true,renderRebase=true,canSubmit:()=>boolean=isCurrent,handoverReadRevision?:number,authoritySave?:{binding:BrowserAuthority;base:AppData},onRecordPrepared?:(attempt:TrackingRecordAttempt)=>void): Promise<void> => {
+  const enqueueCloudSave = (snapshot: AppData,isCurrent:()=>boolean=()=>true,renderRebase=true,canSubmit:()=>boolean=isCurrent,handoverReadRevision?:number,authoritySave?:{binding:BrowserAuthority;base:AppData},onRecordPrepared?:(attempt:TrackingRecordAttempt)=>void,shore?:ShoreCommand): Promise<void> => {
     if(!isCurrent()||(relatedMutationHandoffMatchesCurrent(activeEditLockRef.current)&&!mutationLeaseIsOwned(activeEditLockRef.current!.sectionKey)))return Promise.reject(new StaleAsyncConfigError());
     const requestConfig=getSupabaseConfig();
     if (!requestConfig||!hasCurrentCloudIdentity()) return Promise.reject(new Error('雲端工作區 identity 已變更'));
@@ -865,7 +867,7 @@ export default function App() {
     const requestActorUserId=currentUser?.id||'';
     const requestIdentityGeneration=identitySessionGeneration.current;
     hasUnsavedWork.current=true;
-    const completion=pendingCloudData.current.enqueue({onRecordPrepared,authority:authoritySave?.binding??originalAuthority.current??undefined,authorityOwner:originalAuthority.current,handoverReadRevision,snapshot,baseSnapshot:authoritySave?clone(authoritySave.base):confirmedCloudData.current?clone(confirmedCloudData.current):null,token:requestToken,savedBy:currentUser?.name||'unknown',actorUserId:requestActorUserId,identityGeneration:requestIdentityGeneration,lockGuards:captureCloudBlockLockGuards(requestConfig),renderRebase,visibleBaseline:renderRebase?null:clone(liveData.current),isCurrent,canSubmit});
+    const completion=pendingCloudData.current.enqueue({shore,onRecordPrepared,authority:authoritySave?.binding??originalAuthority.current??undefined,authorityOwner:originalAuthority.current,handoverReadRevision,snapshot,baseSnapshot:authoritySave?clone(authoritySave.base):confirmedCloudData.current?clone(confirmedCloudData.current):null,token:requestToken,savedBy:currentUser?.name||'unknown',actorUserId:requestActorUserId,identityGeneration:requestIdentityGeneration,lockGuards:captureCloudBlockLockGuards(requestConfig),renderRebase,visibleBaseline:renderRebase?null:clone(liveData.current),isCurrent,canSubmit});
     clearStaleSaveSuccessToast();
     const validateCompletion=()=>{if(!isCurrent()||liveCurrentUserId.current!==requestActorUserId||identitySessionGeneration.current!==requestIdentityGeneration||!configIoCoordinator.current.isCurrent(requestToken,getSupabaseConfig()))throw new StaleAsyncConfigError();};
     if (cloudSaveInFlight.current) return completion.then(validateCompletion);
@@ -984,7 +986,7 @@ export default function App() {
                 const storageRemote=cloudStoragePayloadFor(remote);
                 const operations=commandConfig.readMode==='scoped-v1'?buildRecordScopePatch(remote,candidate,storageRemote,commandReadScope):buildCloudBlockPatch(remote,candidate,storageRemote);
                 if(!operations.length){persisted=remote;break;}
-                assertActorAuthorizedForAppDataChange(remote,candidate,actorUserId);
+                assertActorAuthorizedForAppDataChange(remote,candidate,actorUserId,pending.shore);
                 const actorGuard=actorStorageAuthorizationGuard(remote,storageRemote,actorUserId);
                 if(!actorGuard)throw new CloudRebaseConflictError(['authorization-domain']);
                 const strictAuthorizationGuard=pending.handoverReadRevision!==undefined
@@ -4157,7 +4159,7 @@ export default function App() {
     }
     return saved;
   };
-  const runTaskMutationWithLockBundle=async(taskIds:string[],label:string,mutation:(fresh:AppData)=>boolean,additionalLockKeys:(snapshot:AppData)=>readonly string[]=()=>[]):Promise<boolean>=>{
+  const runTaskMutationWithLockBundle=async(taskIds:string[],label:string,mutation:(fresh:AppData)=>boolean,additionalLockKeys:(snapshot:AppData)=>readonly string[]=()=>[],shore?:ShoreCommand):Promise<boolean>=>{
     const uniqueIds=[...new Set(taskIds)].sort((left,right)=>left.localeCompare(right));
     const config=getSupabaseConfig();
     if(!config)return mutation(liveData.current);
@@ -4184,8 +4186,14 @@ export default function App() {
     try{
       const base=confirmedCloudData.current;
       if(mutationConfig.readMode==='scoped-v1'){
-        const extra=additionalLockKeys(liveData.current);
-        mutationScope={targets:[...uniqueIds.map(id=>({collection:'tasks' as const,id})),...extra.flatMap(key=>key.startsWith('internal-control:')?[{collection:'internalControlCases' as const,id:key.slice('internal-control:'.length)}]:[])]};
+        if(shore){
+          const trackingIds=new Set(shore.targets.filter(t=>t.kind==='tracking').map(t=>t.id));
+          const vessels=(liveData.current.trackingItems||[]).filter(row=>trackingIds.has(row.id)).map(row=>row.vesselId);
+          mutationScope={targets:shoreReadTargets(shore.targets),...(vessels.length?{trackingVesselIds:[...new Set(vessels)].sort()}:{})};
+        }else{
+          const extra=additionalLockKeys(liveData.current);
+          mutationScope={targets:[...uniqueIds.map(id=>({collection:'tasks' as const,id})),...extra.flatMap(key=>key.startsWith('internal-control:')?[{collection:'internalControlCases' as const,id:key.slice('internal-control:'.length)}]:[])]};
+        }
       }
       const fetched=await fetchMutationScope(config);
       if(!base||!fetched)throw new Error('缺少可信雲端基線');
@@ -4274,7 +4282,7 @@ export default function App() {
       mutationApplied=mutation(remote);
       if(!mutationApplied){await releaseAll();return false;}
       assertBundleActive();
-      await enqueueCloudSave(liveData.current,sessionIsCurrent);
+      await enqueueCloudSave(liveData.current,sessionIsCurrent,true,sessionIsCurrent,undefined,undefined,undefined,shore);
       assertBundleActive();
       durable=Boolean(confirmedCloudData.current&&appDataContentEqual(liveData.current,confirmedCloudData.current));
       if(!durable)throw new Error('雲端尚未確認批量變更');
@@ -4291,6 +4299,20 @@ export default function App() {
       alert(`${label}未完成：${error.message||error}`);
       return false;
     }
+  };
+  const submitShoreCommand=async(command:ShoreCommand)=>{
+    if(!isShoreActor(currentUser)||command.actorId!==currentUser.id||activeEditLockRef.current||batchManagedOpenRef.current)return false;
+    // Freeze selection independently of list filters. No ordinary task IDs enter
+    // the cross-vessel route: the command owns its full graph and exact replay.
+    const identity=identitySessionGeneration.current;
+    return runTaskMutationWithLockBundle([],command.close?'全船結案':'全船重開',fresh=>{
+      if(identity!==identitySessionGeneration.current||liveCurrentUserId.current!==command.actorId||activeEditLockRef.current)return false;
+      const next=applyShoreCommand(fresh,command);
+      internalControlBatchDirectSaveSnapshots.current.add(next);
+      liveData.current=next;
+      flushSync(()=>setData(next));
+      return true;
+    },snapshot=>shoreLockKeys(snapshot,command),command);
   };
   const batchCompleteTasks = async (taskIds: string[], internalControlCaseIds: string[] = [], requestedClosedDate?: string) => {
     if(!currentUser||!canCloseTasks||currentUser.role==='vessel') { alert('目前角色未獲授權批量完成待辦或內控案件'); return false; }
@@ -5585,7 +5607,13 @@ export default function App() {
     {appVersionUpdateNotice}
     {visibleSaveToast&&<div className="save-toast-layer no-print" aria-live="assertive" aria-atomic="true"><div className={`save-toast ${visibleSaveToast.kind}`} role="status"><span className="save-toast-icon">{visibleSaveToast.kind==='success'?'✓':visibleSaveToast.kind==='error'?'!':visibleSaveToast.kind==='warning'?'⚠':'↻'}</span><span><b>{visibleSaveToast.title}</b><small>{visibleSaveToast.detail}</small></span><button type="button" aria-label="關閉保存提醒" onClick={dismissSaveToast}>×</button><i /></div></div>}
     <main className="container">
-      <div className={`cloud-strip save-status-strip no-print ${visibleSavePhase}`} aria-live="polite"><span className="save-phase"><b>{savePhaseLabel[visibleSavePhase]}</b><small>{visibleSaveStatus}</small></span><span className="spacer"/>{tab==='dashboard'&&!selectedVesselDetailId&&<button className={`btn small browser-recovery-entry ${staleBrowserRecoveryOffered?'red':'ghost'}`} onClick={()=>openBrowserRecovery()} title={staleBrowserRecoveryOffered?'開啟瀏覽器修復與完整本機重設':'修復此瀏覽器的顯示或載入問題'}>修復此瀏覽器</button>}<button className={`btn small ${cloudWriteBlocked&&visibleSavePhase==='error'?'primary guidance-active':'ghost'}`} onClick={syncLatest} disabled={isSaveBusy}>同步最新（安全合併）</button><button className={`btn small ${visibleSavePhase==='error'?'red':visibleSavePhase==='dirty'?'primary':'green'} ${!cloudWriteBlocked&&visibleSavePhase==='error'?'guidance-active':''}`} onClick={saveChanges} disabled={isSaveBusy}>{saveButtonLabel}</button></div>
+      <div className={`cloud-strip save-status-strip no-print ${visibleSavePhase}`} aria-live="polite"><span className="save-phase"><b>{savePhaseLabel[visibleSavePhase]}</b><small>{visibleSaveStatus}</small></span><span className="spacer"/>
+        {isShoreActor(currentUser)&&['total','work','closed','tracking','internalControl','meeting'].includes(tab)&&
+          <ShoreCaseActions key={JSON.stringify([tab,authorizationEpoch,identitySessionGeneration.current])} tab={tab} data={data} actorId={currentUser.id}
+            blocked={isSaveBusy||cloudWriteBlocked||!!activeEditLock||batchManagedOpen}
+            load={id=>loadRecordActionScope(unionRecordScopes(recordReadScope.current,{targets:[],trackingVesselIds:[id]}),()=>liveCurrentUserId.current===currentUser.id,true)}
+            submit={submitShoreCommand}/>}
+        {tab==='dashboard'&&!selectedVesselDetailId&&<button className={`btn small browser-recovery-entry ${staleBrowserRecoveryOffered?'red':'ghost'}`} onClick={()=>openBrowserRecovery()} title={staleBrowserRecoveryOffered?'開啟瀏覽器修復與完整本機重設':'修復此瀏覽器的顯示或載入問題'}>修復此瀏覽器</button>}<button className={`btn small ${cloudWriteBlocked&&visibleSavePhase==='error'?'primary guidance-active':'ghost'}`} onClick={syncLatest} disabled={isSaveBusy}>同步最新（安全合併）</button><button className={`btn small ${visibleSavePhase==='error'?'red':visibleSavePhase==='dirty'?'primary':'green'} ${!cloudWriteBlocked&&visibleSavePhase==='error'?'guidance-active':''}`} onClick={saveChanges} disabled={isSaveBusy}>{saveButtonLabel}</button></div>
       {itineraryOperationalProblem&&<aside className="collaboration-banner stale no-print" role="status"><b>Itinerary 營運資訊同步異常</b><span>{itineraryOperationalProblem.error||'目前保留最後確認版本；正式早會及報告會停止，直到能重新確認雲端正式 Itinerary。'}</span></aside>}
       {(visibleSavePhase!=='saved'||pendingTaskCreations.length>0)&&<aside className={`unsaved-work-guidance no-print ${cloudWriteBlocked?'conflict':'pending'}`} role="alert"><b>{cloudSaveOutcomeProblem?cloudSaveOutcomeProblem.title:pendingTaskCreations.length>0?`有 ${pendingTaskCreations.length} 筆新增要事正在等待雲端保存`:cloudSourceUnconfirmed?'尚未確認雲端資料，暫停保存':cloudWriteBlocked?'這些修改還沒有保存到雲端':'關閉前請先完成上傳保存'}</b>{cloudSaveOutcomeProblem?<span>{cloudSaveOutcomeProblem.detail}</span>:pendingTaskCreations.length>0?<span>草稿已保存在這個瀏覽器，系統會在其他人完成船舶更新後自動重讀最新雲端資料並重試。請保持本頁開啟。</span>:cloudSourceUnconfirmed?<span>請點擊「同步最新（安全合併）」重新確認資料來源；系統核對完成前，本機內容會保留，也不會覆蓋雲端。</span>:cloudWriteBlocked?<ol><li>先點擊「同步最新（安全合併）」</li><li>同步完成後，再點擊「重新保存」</li></ol>:<span>{hasManagementPrivateDraft()?`${tab==='tracking'?'跟蹤':'管理'}表單尚有未提交的修改，請回到各表單按保存；上方保存不會提交這些欄位。`:'請先點擊上方的保存按鈕，並等待雲端確認。'}</span>}<strong>{cloudSaveOutcomeProblem?'本機修改仍保留；核對前請勿再次新增同一筆、清除瀏覽器資料或重新整理頁面。':cloudSourceUnconfirmed?'目前尚未判定是否有未保存修改；請先不要清除瀏覽器資料或反覆保存。':'直到畫面顯示「已保存到雲端」，看到「已保存到雲端」後再關閉網頁、瀏覽器或電腦；否則尚未上傳的修改可能遺失。'}</strong>{pendingTaskCreations.some(intent=>intent.state==='attention')&&<small>其中有草稿因身份、權限或資料識別異常而暫停自動保存；請勿關閉頁面，並先確認頁首提示。</small>}</aside>}
       {currentUser.role!=='vessel'&&activeEditLock&&authorizedEditLockKeys.has(activeEditLock.sectionKey)&&activeEditLock.authorizationEpoch===authorizationEpoch&&activeEditLock.ownerUserId===currentUser.id && <div className={`collaboration-banner no-print ${activeEditLock.status}`}><b>多人協作安全</b><span>{activeEditLock.status==='owned' ? `你正在編輯：${activeEditLock.label}；系統已建立短時鎖定，保存仍會做 revision 衝突檢查。` : activeEditLock.status==='blocked' ? `此項目正在由 ${activeEditLock.lockedByName || '其他使用者'} 編輯，已阻止打開以避免覆蓋對方內容。` : preservedCreationDraft ? '新增要事協作鎖已失效；草稿仍以唯讀方式保留，請複製內容後關閉並重新取得協作鎖。' : activeEditLock.bundle ? `無法確認 ${activeEditLock.label} 的完整編輯權；草稿已唯讀保留，核對最新資料並重新取得編輯權後才可繼續。` : `無法確認 ${activeEditLock.label} 的編輯鎖；編輯器已關閉，請重試釋放。`}</span>{activeEditLock.status!=='owned'&&<button className="btn small ghost" onClick={resolveEditLockNotice}>{activeEditLock.status==='blocked'?'知道了':preservedCreationDraft?'關閉唯讀草稿':'重試釋放並關閉'}</button>}</div>}

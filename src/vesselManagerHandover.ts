@@ -18,7 +18,8 @@ export function changedVesselTeams(before:AppData,after:AppData):string[]{
   // Empty assignments and lifecycle edits retain their pre-existing behavior.
   // No pairing, remembered previous save, or delegate-as-successor inference.
   return b.length>0&&JSON.stringify([...a].sort())!==JSON.stringify([...b].sort())&&
-   [...new Set([...a,...b])].every(id=>{const p=before.users.find(u=>u.id===id),n=after.users.find(u=>u.id===id);return p&&n&&p.isActive===n.isActive&&p.role===n.role;});
+   [...new Set([...a,...b])].every(id=>{const p=before.users.find(u=>u.id===id),n=after.users.find(u=>u.id===id);// A new active shore account can be assigned in its creation transaction.
+     return n && (p ? p.isActive===n.isActive&&p.role===n.role : b.includes(id)&&!a.includes(id));});
  }).map(v=>v.id);
 }
 // Match the original meeting selector: saved scope wins; legacy absence falls
@@ -64,10 +65,13 @@ export function rebindReopenedVesselResponsibilities(before:AppData,after:AppDat
  for(const next of after.internalControlCases){const old=before.internalControlCases.find(c=>c.id===next.id);if(old)rebind(old,next,id=>old.vesselId===id&&next.vesselId===id&&old.isClosed&&!next.isClosed);}
  for(const next of after.meetings){const old=before.meetings.find(m=>m.id===next.id);if(old)rebind(old,next,id=>meetingHandoverVesselIds(before,old).includes(id)&&meetingHandoverVesselIds(after,next).includes(id)&&old.status==='已完成'&&next.status!=='已完成');}
 }
-export function vesselResponsibilityIncludes(row:{vesselResponsibilities?:VesselResponsibility[]},vessel:Vessel,user:Pick<UserAccount,'id'|'managedVesselIds'>):boolean{
+export function vesselResponsibilityIncludes(row:{vesselResponsibilities?:VesselResponsibility[];isClosed?:boolean;vesselProgress?:{vesselId:string;isClosed:boolean}[];distributeToVessels?:boolean;sourceMeetingId?:string},vessel:Vessel,user:Pick<UserAccount,'id'|'managedVesselIds'>):boolean{
  const team=row.vesselResponsibilities?.find(r=>r.vesselId===vessel.id);
  const primary=vessel.assignedUserIds.includes(user.id)||user.managedVesselIds.includes(vessel.id);
- return (primary&&(!team||team.managerUserIds.includes(user.id)))||hasActiveVesselDelegation(vessel,user.id);
+ // Older account-creation saves could leave an obsolete team. Project today's
+  // managers only on open work; never rewrite a saved closed member or history.
+  const open=row.isClosed===false && !(row.sourceMeetingId && row.distributeToVessels && row.vesselProgress?.some(p=>p.vesselId===vessel.id&&p.isClosed));
+  return (primary&&(open||!team||team.managerUserIds.includes(user.id)))||hasActiveVesselDelegation(vessel,user.id);
 }
 // Retention is not assignment eligibility or actor authorization. Only an
 // existing active common contact on an already handed-over record may survive.

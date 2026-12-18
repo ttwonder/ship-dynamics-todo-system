@@ -1,0 +1,14 @@
+.shore-cases {width:min(1080px,96vw);max-width:96vw;max-height:90dvh;padding:12px;border:1px solid #9db1c4;border-radius:9px;background:#fff;color:#172b40;font-size:14px;box-shadow:0 12px 40px #10264242}
+.shore-cases::backdrop {background:#0c253c77}
+.shore-cases .shore-line {display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:4px 0}
+.shore-cases .shore-line:first-child button {margin-left:auto}
+.shore-cases :is(select,input:not([type=checkbox])) {width:auto;max-width:100%;padding:4px 6px;min-height:30px;font-size:14px;background:white;color:#142c42;border:1px solid #9db1c4;border-radius:5px}
+.shore-cases .shore-scroll {overflow:auto;max-height:55dvh;border:1px solid #bfcede;margin:5px 0}
+.shore-cases table {width:100%;min-width:620px;border-collapse:collapse;table-layout:fixed}
+.shore-cases :is(th,td) {padding:5px;border:1px solid #d6e0e9;line-height:1.3;overflow-wrap:anywhere;text-align:left;white-space:normal}
+.shore-cases th {position:sticky;top:0;background:#e8f1fa;color:#12385b}
+.shore-cases th:first-child {width:48px}
+.shore-cases th:nth-child(3) {width:38%}
+.shore-cases tr:has(input:checked) {background:#e5f5fc}
+.shore-cases [role=status] {font-weight:600;color:#9e391c}
+.shore-cases [data-done=true] {color:#0a684c}

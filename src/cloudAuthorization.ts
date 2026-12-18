@@ -1,4 +1,5 @@
 import type { AppData, PermissionKey, TaskItem, UserAccount } from './types';
+import { applyShoreCommand, type ShoreCommand } from './shoreCaseLifecycle';
 import { canAccessAllVessels, hasPermission, normalizeRolePermissions } from './permissions';
 import { hasActiveVesselDelegation } from './vesselDelegation';
 import { buildCloudBlockPatch, type CloudBlockCollection, type CloudBlockPatchOperation } from './cloudBlockPatch';
@@ -570,6 +571,12 @@ export function assertActorAuthorizedForCloudBlockPatch(data:AppData,operations:
   }
 }
 
-export function assertActorAuthorizedForAppDataChange(base:AppData,next:AppData,actorUserId:string):void{
-  assertActorAuthorizedForCloudBlockPatch(base,buildCloudBlockPatch(base,next,base),actorUserId);
+export function assertActorAuthorizedForAppDataChange(base:AppData,next:AppData,actorUserId:string,shore?:ShoreCommand):void{
+  const operations=buildCloudBlockPatch(base,next,base);
+  if(shore){
+    if(shore.actorId!==actorUserId || !jsonEqual(operations,buildCloudBlockPatch(base,applyShoreCommand(base,shore),base)))
+      throw new CloudPatchAuthorizationError('shore-command-mismatch');
+    return;
+  }
+  assertActorAuthorizedForCloudBlockPatch(base,operations,actorUserId);
 }

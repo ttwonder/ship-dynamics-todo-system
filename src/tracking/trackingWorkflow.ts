@@ -87,7 +87,11 @@ export function runTrackingCommand(data:AppData,command:TrackingCommand,context:
  };
  const applyLifecycle=(sourceId:string,action:TrackingLifecycleAction,date:string|undefined,outcome:'completed'|'cancelled'|undefined,entry:TrackingEntry)=>{
   const group=resolveTrackingGroup(next,sourceId),members=[group.source,...(group.item?[group.item]:[]),...(group.task?[group.task]:[])];
-  authorize(next,user,group.source.vesselId,'closeTasks');
+  // Only an explicit close/reopen of an existing source can cross vessel scope.
+  // Delivery, completion, corrections and other edits retain both old checks.
+  if(command.type==='lifecycle' && (action==='close'||action==='reopen')){
+   if(!['owner','admin','operator'].includes(user.role)||!next.vessels.some(v=>v.id===group.source.vesselId&&v.isActive))fail('tracking-vessel-denied');
+  }else authorize(next,user,group.source.vesselId,'closeTasks');
   if(members.some(m=>m.isClosed!==group.source.isClosed||(m.isClosed&&m.closedDate!==group.source.closedDate)))fail('tracking-lifecycle-inconsistent');
   if(action==='close'&&group.source.isClosed||action!=='close'&&!group.source.isClosed)fail('tracking-lifecycle-state');
   if(action!=='reopen')validateTrackingClosureDate(group.source,date || '',group.item?.reportDate);

@@ -10,6 +10,17 @@ try{
  d.users=[a,b,c];d.vessels=['s1','s2'].map(id=>({...structuredClone(d.vessels[0]),id,isActive:true,assignedUserIds:['a'],delegateManagers:[]}));d.tasks=[{id:'t',vesselId:'s1',vesselIds:['s1','s2'],ownerUserIds:['a','c'],isClosed:false,statusLogs:[{id:'history',byUserId:'a'}]}];d.internalControlCases=[];d.meetings=[];
  const change=(base,ids)=>{const next=structuredClone(base);next.vessels[0].assignedUserIds=ids;next.users.forEach(u=>u.managedVesselIds=[...u.managedVesselIds.filter(id=>id!=='s1'),...(ids.includes(u.id)?['s1']:[])]);return next;};
  const check=(id,fn)=>{fn();cases.push({caseId:id,layer:'runtime-domain',status:'PASS'});};
+ check('VH-NEW-ACCOUNT-WITH-ASSIGNMENT',()=>{
+  const old=change(d,['b']);applyVesselManagerHandover(d,old);
+  old.internalControlCases=[{id:'ic',vesselId:'s1',isClosed:false},{id:'history',vesselId:'s1',isClosed:true}];
+  const next=structuredClone(old);next.users.push({...c,id:'new',managedVesselIds:['s1']});next.vessels[0].assignedUserIds.push('new');
+  assert.deepEqual(applyVesselManagerHandover(old,next),['s1']);
+  assert.deepEqual(next.tasks[0].vesselResponsibilities,[{vesselId:'s1',managerUserIds:['b','new']},{vesselId:'s2',managerUserIds:['a']}]);
+  assert.deepEqual(next.internalControlCases[0].vesselResponsibilities,[{vesselId:'s1',managerUserIds:['b','new']}]);
+  assert.deepEqual(next.internalControlCases[1],old.internalControlCases[1]);
+  assert.deepEqual(next.tasks[0].ownerUserIds,old.tasks[0].ownerUserIds);assert.deepEqual(next.tasks[0].statusLogs,old.tasks[0].statusLogs);
+  assert.equal(vesselResponsibilityIncludes(old.tasks[0],next.vessels[0],next.users.at(-1)),true,'already assigned new manager sees older stale open work');
+ });
  check('VH-MULTI-TEAM',()=>{const n=change(d,['b','c']);applyVesselManagerHandover(d,n);assert.deepEqual(n.tasks[0].vesselResponsibilities,[{vesselId:'s1',managerUserIds:['b','c']},{vesselId:'s2',managerUserIds:['a']}]);assert.deepEqual(n.tasks[0].ownerUserIds,['a','c']);assert.deepEqual(n.tasks[0].statusLogs,d.tasks[0].statusLogs);});
  check('VH-EMPTY-PRESERVED',()=>{const n=change(d,[]);assert.deepEqual(applyVesselManagerHandover(d,n),[]);assert.deepEqual(n.tasks,d.tasks);});
  check('VH-NO-VIEW-MUTATION',()=>{const before=JSON.stringify(d);vesselResponsibilityIncludes(d.tasks[0],d.vessels[0],a);retainedVesselResponsibilities(undefined);assert.equal(JSON.stringify(d),before);});

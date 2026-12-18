@@ -5,7 +5,7 @@ export const PERMISSION_LABELS: Record<PermissionKey, { label: string; group: '�
   viewAllVessels: { label: '查看全部船舶', group: '業務內容' },
   editBusinessContent: { label: '修改船舶動態與一般內容', group: '業務內容' },
   createTasks: { label: '新增要事', group: '業務內容' },
-  closeTasks: { label: '結案／重新開啟要事', group: '業務內容' },
+  closeTasks: { label: '一般編輯時結案／重開（岸端「全船結案」另行開放）', group: '業務內容' },
   deleteTasks: { label: '刪除已建立要事', group: '業務內容', fixed: '僅 Owner／管理員' },
   manageMeetings: { label: '新增及修改臨會/專題', group: '業務內容' },
   exportReports: { label: '預覽及匯出報告', group: '業務內容' },
