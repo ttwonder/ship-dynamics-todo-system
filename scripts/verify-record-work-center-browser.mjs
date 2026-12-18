@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawn,spawnSync} from 'node:child_process';
 import {createRecordStorageLocalQa} from './record-storage-local-qa.mjs';
-import {seedWorkCenter} from './record-work-center-local-fixture.mjs';
+import {workCenterInput} from './record-work-center-local-fixture.mjs';
 
 const output=fs.mkdtempSync(path.join(process.env.QA_EVIDENCE_ROOT||os.tmpdir(),'record-work-center-browser-'));
 const profile=path.join(output,'chrome-profile');
@@ -62,8 +62,17 @@ const fillRich=async(label,value)=>{await nodeClick(`document.querySelector('[co
 const leases=async()=> (await qa.db.query("select section_key,locked_by from ship_dynamics_edit_locks where workspace_key='isolated-record-ui-qa' and expires_at>now() order by section_key")).rows;
 
 try{
- qa=await createRecordStorageLocalQa({internalControl:true});
- await seedWorkCenter(qa);
+ qa=await createRecordStorageLocalQa({internalControl:true,browserAuthority:true,scopedRead:true,tracking:true,taskMember:true,hmr:false,
+  shipInternalControl:true,shipInternalControlDownload:true,
+  performanceTrace:true,preparePerformanceFixture:initial=>{
+   initial.settings.departments=['督導',...initial.settings.departments.filter(d=>d!=='督導')];
+   workCenterInput(initial);
+  }});
+ const {installTrackingBrowserMigrations,installTrackingFieldRevision}=await import('./tracking-browser-fixture.mjs');
+ await installTrackingBrowserMigrations(qa.db);
+ await installTrackingFieldRevision(qa.db);
+ await qa.db.exec(fs.readFileSync('supabase/migrations/20261006090000_ship_internal_control_download.sql','utf8'));
+ qa.itineraryBaseline=await qa.itinerarySnapshot();
  assert.equal((await fetch(`${qa.origin}/__qa/health`)).status,200);
  const chrome='C:/Program Files/Google/Chrome/Application/chrome.exe';assert.ok(fs.existsSync(chrome));
  browser=spawn(chrome,['--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check','--disable-background-networking','--remote-debugging-port=0',`--user-data-dir=${profile}`,'about:blank'],{stdio:'ignore'});
@@ -93,7 +102,9 @@ try{
  ({sessionId}=await call('Target.attachToTarget',{targetId,flatten:true},null));
  await call('Page.enable');await call('Runtime.enable');await call('Network.enable');
  if(process.env.QA_BATCH_DEBUG==='1'){await call('Debugger.enable');await call('Debugger.setPauseOnExceptions',{state:'all'});}
- await call('Network.setBlockedURLs',{urls:['https://*','http://*.supabase.co/*','http://*.supabase.in/*']});
+ // Fleet risk is an optional dashboard service outside this local record fixture.
+ // Exercise its offline path, never substitute a successful response.
+ await call('Network.setBlockedURLs',{urls:['https://*','http://*.supabase.co/*','http://*.supabase.in/*',qa.origin+'/rest/v1/rpc/read_ship_fleet_risk_v1']});
  await call('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
 
  // Exercise the native CDP keyboard precondition away from the App.

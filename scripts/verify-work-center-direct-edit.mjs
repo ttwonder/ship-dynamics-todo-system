@@ -27,6 +27,24 @@ try {
   assert.ok(markup.includes('<option value="internal">內控(未同步要事)</option>'));
   assert.ok(markup.includes('<option value="internal-synced">內控(已同步要事)</option>'));
   cases.push('source filters use matching internal-control status labels');
+  assert.ok(markup.includes('<h1>我的待辦</h1>'));
+  const ordinary={...data.tasks[1],ownerUserIds:[]};
+  const other={...ordinary,vesselId:'qa-v2',vesselIds:['qa-v2']};
+  const scoped={...data,tasks:[
+    {...ordinary,id:'managed',description:'QA managed'},
+    {...other,id:'assigned',description:'QA explicitly assigned',ownerUserIds:[user.id]},
+    {...other,id:'foreign',description:'QA unrelated'},
+    {...ordinary,id:'closed',description:'QA closed',isClosed:true},
+    {...ordinary,id:'dismissed',description:'QA dismissed'},
+  ],internalControlCases:[item,{...item,id:'other-case',vesselId:'qa-v2',description:'QA unrelated case'}],taskDismissals:[
+    {userId:user.id,itemKind:'task',itemId:'dismissed'},
+    {userId:'qa-b',itemKind:'task',itemId:'managed'},
+  ]};
+  const personal=renderToStaticMarkup(React.createElement(WorkCenter,{data:scoped,user,vessels,canComplete:false,canDelete:false,canPrint:false}));
+  for(const label of ['QA managed','QA explicitly assigned','QA standalone case'])assert.ok(personal.includes(label),label);
+  for(const label of ['QA unrelated','QA closed','QA dismissed','永久刪除共用待辦','導出 PDF'])assert.ok(!personal.includes(label),label);
+  assert.match(personal,/<button\b[^>]*disabled[^>]*>批量完成/);
+  cases.push('visible vessels are not personal responsibility; assignments, dismissals, closed items and action permissions');
   const props={data,user,vessels,canCreate:true,canEdit:true,canClose:true,canDelete:false,canExport:true,authorizationEpoch:'qa-epoch',onCreate:noWrite,onUpdate:noWrite,onWithdrawTaskSync:noWrite,onDelete:noWrite,onBatchClose:noWrite,onBatchDelete:noWrite,onOpenTask:noWrite};
   const editorOnly=renderToStaticMarkup(React.createElement(InternalControlPage,{...props,editorOnly:true}));
   assert.ok(editorOnly==='','work-center editor host must not render another page, filter or print list');

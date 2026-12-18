@@ -12,20 +12,27 @@ export async function run(fixture){
   const item={...base.internalControlCases.find(c=>c.id==='qa-personal-case'),id:'two',description:'MOUNTED two'};
   let data={...base,tasks:originals,internalControlCases:[item],taskDismissals:[]},vessels=base.vessels,identity='actor-a|epoch-a|session-1|config-a|work',liveIdentity=identity,canComplete=true,canDelete=true,settle,reject,calls=0;
   const host=document.createElement('div');document.body.append(host);let root=createRoot(host);
-  const callback=(ids,caseIds)=>{calls++;assert(ids.join(',')==='one'&&caseIds.join(',')==='two','exact distinct task/case IDs');if(outcome==='decline')return false;return new Promise((r,j)=>{settle=r;reject=j;});};
-  const render=()=>{const captured=identity;flushSync(()=>root.render(React.createElement(WorkCenter,{data,user,vessels,onOpenTask:()=>{},onOpenInternalControl:()=>{},onOpenVessel:()=>{},markAllRead:()=>{},canComplete,canDelete,canPrint:true,onPrint:()=>{},onBatchComplete:callback,onBatchDelete:callback,onDismiss:callback,batchContext:{identity:captured,isCurrent:()=>liveIdentity===captured}})));};
+  let submitted;
+  const dispatch=kind=>(ids,caseIds)=>{calls++;submitted={kind,ids,caseIds};if(outcome==='decline')return false;return new Promise((r,j)=>{settle=r;reject=j;});};
+  const render=()=>{const captured=identity;flushSync(()=>root.render(React.createElement(WorkCenter,{data,user,vessels,onOpenTask:()=>{},onOpenInternalControl:()=>{},onOpenVessel:()=>{},markAllRead:()=>{},canComplete,canDelete,canPrint:true,onPrint:()=>{},onBatchComplete:dispatch('complete'),onBatchDelete:dispatch('delete'),onDismiss:dispatch('dismiss'),batchContext:{identity:captured,isCurrent:()=>liveIdentity===captured}})));};
   const row=id=>[...host.querySelectorAll('.work-task-row')].find(n=>n.querySelector('.task-link')?.textContent==='MOUNTED '+id);
   const count=()=>host.querySelector('.batch-selection-count')?.textContent;
   const toggle=async id=>{row(id).querySelector('input').click();await tick();};
   const button=()=>[...host.querySelectorAll('button')].find(n=>n.textContent.trim()===(action==='complete'?'批量完成（2）':action==='delete'?'永久刪除共用待辦（2）':'從我的待辦移除（2）'));
   try{
    render();await tick();assert(count()==='已選 0','empty');await toggle('one');await toggle('two');button().click();await tick();assert(calls===1,'one dispatch');
+   assert(submitted.kind===action&&submitted.ids.join(',')==='one'&&submitted.caseIds.join(',')==='two','exact action and distinct task/case IDs');
    if(outcome==='decline'){assert(count()==='已選 2','decline selection');cases.push(action+' '+outcome);continue;}
    data={...data,tasks:originals.filter(t=>t.id==='new'),internalControlCases:[]};render();await tick();assert(count()==='已選 2','optimistic rows before ACK');assert(row('one').querySelector('input').checked&&row('two').querySelector('input').checked,'retained rows');button().click();await tick();assert(calls===1,'no repeated pending submission');
    if(['actor-same-name','epoch','actor-ABA','config','config-ABA','view','view-ABA'].includes(outcome)){identity=liveIdentity=outcome+'|successor';data={...data,tasks:originals,internalControlCases:[item]};render();await tick();assert(count()==='已選 0','identity reset');await toggle('new');}
    else if(outcome==='scope'){vessels=base.vessels.filter(v=>v.id==='qa-v2');render();await tick();assert(!row('one')&&!row('two'),'no stale out-of-scope row');await toggle('new');}
    else if(outcome==='filter'){const input=host.querySelector('[aria-label="我的待辦關鍵字"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'new');input.dispatchEvent(new Event('input',{bubbles:true}));await tick();assert(!row('one')&&!row('two'),'filter removes old projection');await toggle('new');}
-   else if(outcome==='permission'){canComplete=canDelete=false;render();await tick();await toggle('new');}
+   else if(outcome==='permission'){
+    canComplete=canDelete=false;render();await tick();await toggle('new');
+    const buttons=[...host.querySelectorAll('button')];
+    assert(buttons.find(n=>n.textContent.startsWith('批量完成'))?.disabled,'cannot complete after revocation');
+    assert(!buttons.some(n=>n.textContent.startsWith('永久刪除共用待辦')),'cannot delete after revocation');
+   }
    else if(outcome==='selection'){await toggle('one');await toggle('two');await toggle('new');}
    else if(outcome==='unmount'){flushSync(()=>root.unmount());root=createRoot(host);data={...data,tasks:originals,internalControlCases:[item]};render();await tick();await toggle('new');}
    if(outcome==='throw')reject(new Error('unknown callback'));else settle(outcome!=='rejected');await tick();await tick();
