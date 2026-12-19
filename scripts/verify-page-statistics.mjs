@@ -31,6 +31,26 @@ try {
  assert.equal(tasks.filter(t=>taskMatchesFilters(t,{...filters,overdueOnly:true},map,user,false,true)).length,2);
  assert.equal(data.tasks.filter(t=>taskMatchesFilters(t,{...filters,closedMode:'all'},map,{...user,role:'operator'},false,false)).length,4,'all-state analysis retains the actual restricted user visibility');
  cases.push('actual parent filter: only closed-mode lifted, keyword and overdue retained');
+ const {taipeiDateKey}=await server.ssrLoadModule('/src/taipeiTime.ts');
+ const due={...tasks[1],expectedDate:'2026-01-31',updatedAt:'2026-01-31T16:00:00Z'};
+ const open={...filters,closedMode:'open',overdueOnly:true};
+ for(const applyClosedMode of [true,false]){
+   const matches=instant=>taskMatchesFilters(due,open,map,user,applyClosedMode,true,false,taipeiDateKey(instant));
+   assert.equal(matches('2026-01-31T15:59:59.999Z'),false,'due today is not overdue');
+   assert.equal(matches('2026-01-31T16:00:00.000Z'),true,'Taipei midnight advances both cohorts');
+ }
+ const byDate=range=>taskMatchesFilters(due,{...open,overdueOnly:false,...range},map,user,true,true);
+ assert.equal(byDate({fromDate:'2026-02-01',toDate:'2026-02-01'}),true);
+ assert.equal(byDate({toDate:'2026-01-31'}),false);
+ assert.equal(byDate({fromDate:'2026-02-02'}),false);
+ cases.push('Taipei rollover and inclusive update bounds');
+ const {createElement}=await import('react');
+ const {renderToStaticMarkup}=await import('react-dom/server');
+ const {TaskStatisticsEntry}=await server.ssrLoadModule('/src/PageStatistics.tsx');
+ const unused=new Proxy([], {get(){throw new Error('closed dialog should not read task rows');}});
+ const markup=renderToStaticMarkup(createElement(TaskStatisticsEntry,{title:'總清單',tasks:unused,allTasks:unused,data,vessels,contextKey:'qa'}));
+ assert.match(markup,/數據統計/);
+ cases.push('closed statistics entry does not scan either cohort');
  const people=statisticsGroups(records,'person');
  assert.deepEqual(people.map(row=>[row.id,row.metrics.total,row.rank]),[['qa-a',4,1],['qa-b',4,1],['qa-c',1,3]]);
  const ships=statisticsGroups(records,'vessel');assert.equal(ships.find(row=>row.id==='qa-v1').metrics.closed,2);

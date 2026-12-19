@@ -70,7 +70,8 @@ import { hasActiveVesselDelegation, userCanManageVesselByAssignmentOrDelegation 
 import { morningDiscussionTasks } from './morningTaskScope';
 import { taskIsClosedForScope, taskIsClosedForVessel, taskProgressForVessel, taskProjectedProgressForScope, updateTaskVesselProgress, usesPerVesselProgress } from './taskVesselProgress';
 import { formatScheduleDisplay } from './scheduleTime';
-import { formatTaipeiDate, formatTaipeiDateTime, taipeiDateKey } from './taipeiTime';
+import { formatTaipeiDate, formatTaipeiDateTime, taipeiDateKey, taipeiDaysDiff } from './taipeiTime';
+import { useTaipeiToday } from './useTaipeiToday';
 import { dailyMorningReports, liveMorningWindow, morningBaselineSnapshot, upsertDailyMorningReport } from './morningHistory';
 import { classifyMorningAgenda } from './morningAgenda';
 import { morningReportReadError, printMorningReportPdf } from './morningReportPdf';
@@ -292,14 +293,14 @@ function ReportTaskStatusBlock({ task, scopeIds }: { task: TaskItem; scopeIds: s
   return <div className="report-task-status-block"><div><b>目前狀態：</b><RichTextContent compact value={progress.status} fallback="尚無狀態"/></div><div><b>完成情形：</b>{progress.isClosed?'已完成':'未完成'}{progress.closedDate?`｜完成日期：${progress.closedDate}`:''}</div><div><b>部門／期限：</b>{task.departments.join('、')||'未指定部門'}｜{task.expectedDate||'未設定'}</div><div><b>最後更新：</b>{fmt(progress.updatedAt)}</div>{recentLogs.length>0&&<div className="report-status-log"><b>最近狀態：</b>{recentLogs.map(log=><div key={log.id}><span>{fmt(log.at)}｜{log.by}：</span><RichTextContent compact value={log.text} fallback="-"/></div>)}</div>}</div>;
 }
 
-export function taskMatchesFilters(t: TaskItem, filters: FilterState, vesselMap: Record<string,Vessel>, currentUser: UserAccount | null, applyClosedMode: boolean, canViewAll = false, taskOwnerAccess = false) {
+export function taskMatchesFilters(t: TaskItem, filters: FilterState, vesselMap: Record<string,Vessel>, currentUser: UserAccount | null, applyClosedMode: boolean, canViewAll = false, taskOwnerAccess = false, today?: string) {
   const vessels = taskVesselIds(t).map(id => vesselMap[id]).filter((vessel): vessel is Vessel => Boolean(vessel?.isActive));
   const visibleVessels = vessels.filter(vessel => vesselMatchesUser(vessel, currentUser, canViewAll));
   if (!visibleVessels.length && !taskOwnerAccess) return false;
   const closedInVisibleScope=visibleVessels.length?taskIsClosedForScope(t,visibleVessels.map(vessel=>vessel.id)):t.isClosed;
   if (applyClosedMode && filters.closedMode === 'open' && closedInVisibleScope) return false;
   if (applyClosedMode && filters.closedMode === 'closed' && !closedInVisibleScope) return false;
-  if (filters.overdueOnly && (closedInVisibleScope || (daysDiff(t.expectedDate) ?? 0) >= 0)) return false;
+  if (filters.overdueOnly && (closedInVisibleScope || (taipeiDaysDiff(t.expectedDate, today) ?? 0) >= 0)) return false;
   const kw=filters.keyword.trim().toLowerCase();
   const visibleStatusTexts=usesPerVesselProgress(t)&&visibleVessels.length?visibleVessels.map(v=>taskProgressForVessel(t,v.id).status):[t.status];
   if(kw&&![richTextToPlainText(t.description),...visibleStatusTexts.map(richTextToPlainText),...taskCategoriesOf(t),...visibleVessels.flatMap(v=>[v.name,v.shortName,v.fullName,v.shipType]),...t.departments].join(' ').toLowerCase().includes(kw))return false;
@@ -318,6 +319,7 @@ export function taskMatchesFilters(t: TaskItem, filters: FilterState, vesselMap:
     if(!selected.length||!taskCategoriesOf(t).some(category=>selected.includes(category)))return false;
   }
   if(filters.internalControlOnly&&!t.isInternalControl)return false;
+  if(!filters.fromDate&&!filters.toDate)return true;
   const date=taipeiDateKey(t.updatedAt||t.createdAt);
   return !(filters.fromDate&&date<filters.fromDate)&&!(filters.toDate&&date>filters.toDate);
 }
@@ -2485,14 +2487,18 @@ export default function App() {
   const userMap = useMemo(() => Object.fromEntries(data.users.map(u => [u.id, u])), [data.users]);
   const fleetTags = useMemo(() => Array.from(new Set(data.vessels.flatMap(v => v.fleetTags))).filter(Boolean), [data.vessels]);
 
+  const taskDay = useTaipeiToday();
   const filteredTasks = useMemo(() => {
     return sortRecordsNewestCreated(roleVisibleTasks
-      .filter(t=>taskMatchesFilters(t,filters,vesselMap,currentUser,true,canViewAllVessels,Boolean(currentUser&&t.ownerUserIds.includes(currentUser.id)))));
-  },[roleVisibleTasks,vesselMap,currentUser,filters,canViewAllVessels,activeVessels]);
-  const statsTasks = useMemo(() => roleVisibleTasks.filter(t=>taskMatchesFilters(t,filters,vesselMap,currentUser,false,canViewAllVessels,Boolean(currentUser&&t.ownerUserIds.includes(currentUser.id)))),[roleVisibleTasks,vesselMap,currentUser,filters,canViewAllVessels]);
-  const closedTasks = useMemo(() => sortRecordsNewestCreated(roleVisibleTasks.filter(t=>taskMatchesFilters(t,closedFilters,vesselMap,currentUser,true,canViewAllVessels,Boolean(currentUser&&t.ownerUserIds.includes(currentUser.id))))),[roleVisibleTasks,vesselMap,currentUser,closedFilters,canViewAllVessels]);
+      .filter(t=>taskMatchesFilters(t,filters,vesselMap,currentUser,true,canViewAllVessels,Boolean(currentUser&&t.ownerUserIds.includes(currentUser.id)),taskDay)));
+  },[roleVisibleTasks,vesselMap,currentUser,filters,canViewAllVessels,activeVessels,taskDay]);
+  const closedTasks = useMemo(() => sortRecordsNewestCreated(roleVisibleTasks
+    .filter(t=>taskMatchesFilters(t,closedFilters,vesselMap,currentUser,true,canViewAllVessels,Boolean(currentUser&&t.ownerUserIds.includes(currentUser.id)),taskDay))),
+    [roleVisibleTasks,vesselMap,currentUser,closedFilters,canViewAllVessels,taskDay]);
 
-  const closedStatsTasks = useMemo(() => roleVisibleTasks.filter(t=>taskMatchesFilters(t,closedFilters,vesselMap,currentUser,false,canViewAllVessels,Boolean(currentUser&&t.ownerUserIds.includes(currentUser.id)))),[roleVisibleTasks,vesselMap,currentUser,closedFilters,canViewAllVessels]);
+  // Only the statistics dialog needs a second pass with the closed-mode filter lifted.
+  const statsTasks = () => roleVisibleTasks.filter(t=>taskMatchesFilters(t,filters,vesselMap,currentUser,false,canViewAllVessels,Boolean(currentUser&&t.ownerUserIds.includes(currentUser.id)),taskDay));
+  const closedStatsTasks = () => roleVisibleTasks.filter(t=>taskMatchesFilters(t,closedFilters,vesselMap,currentUser,false,canViewAllVessels,Boolean(currentUser&&t.ownerUserIds.includes(currentUser.id)),taskDay));
 
   const preserveMemberDraft=Boolean(memberEditor.current?.preservesDraft(editingTaskId)&&taskEditorAuthorizationEpoch===authorizationEpoch&&activeVessels.some(v=>v.id===memberEditor.current?.scope));
   if (!cloudBootstrapped&&!preserveMemberDraft) return <>{appVersionUpdateNotice}<div className="login-page"><div className="login-card loading-card"><h2>正在載入雲端主資料</h2><p className="muted">請稍候，完成前不會寫入或覆蓋資料。</p></div></div></>;
@@ -3846,9 +3852,12 @@ export default function App() {
     const actor=currentUser;
     if(!cloudBootstrapped||!config||!actor||localStorage.getItem(CURRENT_USER_KEY)!==actor.id||actor.role==='vessel'||activeEditLockRef.current||batchManagedOpenRef.current||batchManagedRequested.current||cloudSaveInFlight.current||cloudSyncInFlight.current||saveTimer.current||pendingCloudData.current.size()>0)return;
     const confirmed=confirmedCloudData.current;
-    if(!confirmed||!appDataContentEqual(liveData.current,confirmed))return;
+    if(!confirmed)return;
     let stored:PendingTaskCreationIntent[];
     try{stored=readPendingTaskCreations(window.localStorage);}catch{return;}
+    // Still poll shared storage. Only an empty → empty tick has nothing to publish or retry.
+    if(!stored.length&&!pendingTaskCreationsRef.current.length)return;
+    if(!appDataContentEqual(liveData.current,confirmed))return;
     pendingTaskCreationsRef.current=stored;
     setPendingTaskCreations(stored);
     const workspaceIdentity=cloudIdentity(config);
@@ -5897,7 +5906,7 @@ function FilterBar({ data, visibleVessels, filters, setFilters, fleetTags }: { d
   return <div className="panel no-print"><div className="grid cols-4"><div className="field"><label>關鍵字</label><input value={filters.keyword} onChange={e=>setFilters({...filters,keyword:e.target.value})} placeholder="船名、事項、狀態..." /></div><div className="field"><label>日期起</label><input type="date" value={filters.fromDate} onChange={e=>setFilters({...filters,fromDate:e.target.value})}/></div><div className="field"><label>日期迄</label><input type="date" value={filters.toDate} onChange={e=>setFilters({...filters,toDate:e.target.value})}/></div><div className="field"><label>船舶</label><VesselListFilter vessels={visibleVessels} mode={filters.ownerMode} selectedVesselIds={filters.vesselIds} onChange={selection=>setFilters({...filters,ownerMode:selection.mode,vesselIds:selection.vesselIds})} ariaLabel="待辦清單船舶篩選" formatVesselName={vesselSelectionDisplayName}/></div></div><div className="filters"><b>部門</b>{data.settings.departments.map(d=><button key={d} className={chipClass(filters.departments.includes(d),'filter-chip-department')} onClick={()=>toggle('departments',d)}>{d}</button>)}</div><div className="filters"><b>船種/船隊</b>{fleetTags.map(f=><button key={f} className={chipClass(filters.fleetTags.includes(f),'filter-chip-fleet')} onClick={()=>toggle('fleetTags',f)}>{f}</button>)}</div><div className="filters"><b>關注</b>{data.settings.priorities.map(p=><button key={p} className={chipClass(filters.priorities.includes(p),`filter-chip-${priorityTone(p)}`)} onClick={()=>toggle('priorities',p)}>{p}</button>)}</div><div className="filters task-category-filter ordinary-category-filter"><button type="button" className={chipClass(allTaskCategoriesSelected,'filter-group-heading','filter-group-task')} onClick={()=>toggleGroup('categories',data.settings.taskCategories)} title="全選／取消全部要事分類">要事分類</button>{data.settings.taskCategories.map((c,index)=><button key={c} className={chipClass(filters.categories.includes(c),`filter-chip-tone-${index%6}`)} onClick={()=>toggle('categories',c)}>{c}</button>)}</div><div className="filters task-category-filter meeting-category-filter"><button type="button" className={chipClass(allMeetingCategoriesSelected,'filter-group-heading','filter-group-meeting')} onClick={()=>toggleGroup('meetingCategories',data.settings.meetingTaskCategories)} title="全選／取消全部臨會/專題分類">臨會/專題分類</button>{data.settings.meetingTaskCategories.map((c,index)=><button key={c} className={chipClass(filters.meetingCategories.includes(c),'filter-chip-meeting',`filter-chip-tone-${(index+3)%6}`)} onClick={()=>toggle('meetingCategories',c)}>{c}</button>)}</div><div className="filters"><b>管控</b><button className={chipClass(filters.internalControlOnly,'filter-chip-internal')} onClick={()=>setFilters({...filters,internalControlOnly:!filters.internalControlOnly})}>內部管控</button>{filters.overdueOnly&&<button className={chipClass(true,'filter-chip-overdue')} onClick={()=>setFilters({...filters,overdueOnly:false})}>只看逾期 ×</button>}</div></div>;
 }
 
-export function ListPanel({ columnPreferenceKey, title, tasks:incomingTasks, statsTasks=incomingTasks, batchContext, data, visibleVessels, filters, setFilters, fleetTags, userMap, exportedBy, onCreateTask, onEdit, onPrint, onBatchComplete, onBatchDelete, canEdit, canPrint, canComplete, canDelete }: { title:string; tasks:TaskItem[]; statsTasks?:TaskItem[]; data:AppData; visibleVessels:Vessel[]; filters:FilterState; setFilters:(f:FilterState)=>void; fleetTags:string[]; userMap:Record<string,UserAccount>; exportedBy:string; onCreateTask?:OpenTaskCreation; onEdit:(t:TaskItem)=>void; onPrint:()=>void; onBatchComplete:(ids:string[])=>boolean|Promise<boolean>; onBatchDelete:(ids:string[])=>boolean|Promise<boolean>; canEdit:boolean; canPrint:boolean; canComplete:boolean; canDelete:boolean; batchContext:{identity:string;isCurrent:()=>boolean}; columnPreferenceKey?:string }) {
+export function ListPanel({ columnPreferenceKey, title, tasks:incomingTasks, statsTasks=incomingTasks, batchContext, data, visibleVessels, filters, setFilters, fleetTags, userMap, exportedBy, onCreateTask, onEdit, onPrint, onBatchComplete, onBatchDelete, canEdit, canPrint, canComplete, canDelete }: { title:string; tasks:TaskItem[]; statsTasks?:TaskItem[]|(()=>TaskItem[]); data:AppData; visibleVessels:Vessel[]; filters:FilterState; setFilters:(f:FilterState)=>void; fleetTags:string[]; userMap:Record<string,UserAccount>; exportedBy:string; onCreateTask?:OpenTaskCreation; onEdit:(t:TaskItem)=>void; onPrint:()=>void; onBatchComplete:(ids:string[])=>boolean|Promise<boolean>; onBatchDelete:(ids:string[])=>boolean|Promise<boolean>; canEdit:boolean; canPrint:boolean; canComplete:boolean; canDelete:boolean; batchContext:{identity:string;isCurrent:()=>boolean}; columnPreferenceKey?:string }) {
   const [selectedIds,setSelectedIds]=useState<string[]>([]);
   const [page,setPage]=useState(1);
   const [columnSort,setColumnSort]=useState<ListColumnSort>('created-desc');
@@ -5918,9 +5927,9 @@ export function ListPanel({ columnPreferenceKey, title, tasks:incomingTasks, sta
   // Context changes discard it; writes still revalidate the live App/SQL rows.
   const retained=batchContext.isCurrent()&&batchSelection.current?.context===contextKey?batchSelection.current.tasks.filter(t=>selectedIds.includes(t.id)):[];
   const retainedIds=new Set(retained.map(t=>t.id));
-  const tasks=[...incomingTasks.filter(t=>!retainedIds.has(t.id)),...retained];
+  const tasks=retained.length?[...incomingTasks.filter(t=>!retainedIds.has(t.id)),...retained]:incomingTasks;
   const taskIdsKey=tasks.map(t=>t.id).join('\u0000');
-  const sortedTasks=sortListRecords(tasks,columnSort,task=>taskVesselLabel(task,visibleVessels),task=>task.expectedDate);
+  const sortedTasks=useMemo(()=>sortListRecords(tasks,columnSort,task=>taskVesselLabel(task,visibleVessels),task=>task.expectedDate),[tasks,columnSort,visibleVessels]);
   const pagedTasks=paginateItems(sortedTasks, page);
   const visibleScopeIds=visibleVessels.map(vessel=>vessel.id);
   useEffect(()=>{setSelectedIds(previous=>{const next=sanitizeTaskSelection(previous,tasks);return next.length===previous.length?previous:next;});setPage(1);},[taskIdsKey]);

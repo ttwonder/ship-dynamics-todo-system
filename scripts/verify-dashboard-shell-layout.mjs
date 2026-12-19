@@ -7,7 +7,8 @@ const styles = fs.readFileSync('src/styles.css', 'utf8');
 
 const header = app.slice(app.indexOf('<header className="topbar no-print">'), app.indexOf('</header>') + '</header>'.length);
 const saveStripStart = app.indexOf('<div className={`cloud-strip save-status-strip');
-const saveStripEnd = app.indexOf('\n', saveStripStart);
+const saveStripEnd = app.indexOf('</div>', saveStripStart);
+assert.ok(saveStripStart >= 0 && saveStripEnd > saveStripStart, '找不到完整保存狀態列');
 const saveStrip = app.slice(saveStripStart, saveStripEnd);
 const recoveryButtons = app.match(/>修復此瀏覽器<\/button>/g) || [];
 

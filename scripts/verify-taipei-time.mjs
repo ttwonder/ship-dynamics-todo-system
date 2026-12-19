@@ -62,6 +62,7 @@ assert.match(appSource,/const date=taipeiDateKey\(t\.updatedAt\|\|t\.createdAt\)
 assert.match(vesselDetailSource,/const dateTime = \(text\?: string\) => formatTaipeiDateTime\(text, false, '未設定'\);/,'vessel detail timestamps must render in Taipei time');
 assert.match(seedSource,/reportDate: taipeiYesterdayDate\(now\)/,'seed business dates must not slice a UTC instant');
 assert.match(normalizedMeetingsSource,/formatTaipeiDateTime\(meeting\.meetingDate, false\)/,'normalized meeting cards must render meeting instants in Taipei time');
-assert.match(dashboardSource,/taipeiDateKey\(vessel\.updatedAt \|\| vessel\.position\.updatedAt\) === todayDate\(\)/,'dashboard updated-today metrics must classify instants by Taipei date');
+assert.ok(dashboardSource.includes('const today = todayDate();') && dashboardSource.includes('taipeiDateKey(sourceUpdatedAt) === today'), 'dashboard updated-today metrics must classify instants by Taipei date');
+assert.ok(dashboardSource.includes('itineraryOperationalFeed?.records[vessel.id]?.document?.updatedAt||vessel.updatedAt||vessel.position.updatedAt'), 'prefer formal itinerary updates and preserve both vessel fallbacks');
 assert.doesNotMatch(dashboardSource,/\(vessel\.updatedAt \|\| vessel\.position\.updatedAt\)\.slice\(0, 10\)/,'dashboard must not compare a UTC date slice with a Taipei business date');
 console.log('Taipei time boundary contracts passed.');

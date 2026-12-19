@@ -12,8 +12,13 @@ import './pageStatistics.css';
 
 export function statisticsNames(data: AppData, vessels: Vessel[]) { return Object.fromEntries([...data.users.map(user => [`person:${user.id}`, `${user.name}｜${user.department}`]), ...vessels.map(vessel => [`vessel:${vessel.id}`, vesselDisplayName(vessel)])]); }
 export interface StatisticsDataset { id: string; label: string; current: StatisticsCase[]; all: StatisticsCase[] }
-export function TaskStatisticsEntry({ title, tasks, allTasks, data, vessels, contextKey }: { title: string; tasks: TaskItem[]; allTasks: TaskItem[]; data: AppData; vessels: Vessel[]; contextKey: string }) {
-  return <PageStatisticsEntry title={title} names={statisticsNames(data,vessels)} contextKey={contextKey} datasets={[{ id: 'tasks', label: '案件', current: taskStatisticsCases(tasks, data, vessels), all: taskStatisticsCases(allTasks, data, vessels) }]} note="沿用清單全部篩選結果（不是本頁或勾選項目）；原日期條件為最後更新日期。切換全部狀態只移除結案狀態，其他條件含僅逾期均保留。"/>;
+export function TaskStatisticsEntry({ title, tasks, allTasks, data, vessels, contextKey }: { title: string; tasks: TaskItem[]; allTasks: TaskItem[] | (() => TaskItem[]); data: AppData; vessels: Vessel[]; contextKey: string }) {
+  const datasets = () => [{
+    id: 'tasks', label: '案件',
+    current: taskStatisticsCases(tasks, data, vessels),
+    all: taskStatisticsCases(typeof allTasks === 'function' ? allTasks() : allTasks, data, vessels),
+  }];
+  return <PageStatisticsEntry title={title} names={statisticsNames(data,vessels)} contextKey={contextKey} datasets={datasets} note="沿用清單全部篩選結果（不是本頁或勾選項目）；原日期條件為最後更新日期。切換全部狀態只移除結案狀態，其他條件含僅逾期均保留。"/>;
 }
 export function MeetingStatisticsEntry({ meetings, allMeetings, data, vessels, contextKey }: { meetings: TemporaryMeeting[]; allMeetings: TemporaryMeeting[]; data: AppData; vessels: Vessel[]; contextKey: string }) {
   const current = meetingDecisionStatisticsCases(meetings,data,vessels);
@@ -23,7 +28,7 @@ export function MeetingStatisticsEntry({ meetings, allMeetings, data, vessels, c
     { id:'decisions',label:'會議待辦／決議',current:current.records,all:all.records },
   ]} note={`沿用會議清單關鍵字、船型、範圍與權限；全部狀態只移除會議狀態及未完成／已完成清單限制。會議是否完成與待辦是否完成分開計算。待辦包含可見派生案件及無涉船獨立決議。${all.unavailable?` 同條件範圍有 ${all.unavailable} 項決議缺少可判定的可見關聯，不推算其待辦績效。`:''}`}/>;
 }
-export function PageStatisticsEntry({ title, datasets, contextKey, note, names = {} }: { title: string; datasets: StatisticsDataset[]; contextKey: string; note: string; names?: Record<string,string> }) {
+export function PageStatisticsEntry({ title, datasets, contextKey, note, names = {} }: { title: string; datasets: StatisticsDataset[] | (() => StatisticsDataset[]); contextKey: string; note: string; names?: Record<string,string> }) {
   const [open, setOpen] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const labelId = useId();
@@ -31,7 +36,7 @@ export function PageStatisticsEntry({ title, datasets, contextKey, note, names =
   useEffect(() => { dialog.current?.close(); setOpen(false); }, [contextKey]);
   return <><button type="button" className="btn small ghost statistics-entry" onClick={() => setOpen(true)}>數據統計</button>
     <dialog ref={dialog} className="page-statistics-dialog no-print" aria-labelledby={labelId} onClose={() => setOpen(false)}>
-      {open && <><header className="page-statistics-header"><div><h2 id={labelId}>{title}｜數據統計</h2><small>唯讀分析，不修改案件、不保存或離開原頁</small></div><button type="button" className="btn small ghost" onClick={() => dialog.current?.close()}>關閉統計</button></header><PageStatisticsView datasets={datasets} note={note} names={names}/></>}
+      {open && <><header className="page-statistics-header"><div><h2 id={labelId}>{title}｜數據統計</h2><small>唯讀分析，不修改案件、不保存或離開原頁</small></div><button type="button" className="btn small ghost" onClick={() => dialog.current?.close()}>關閉統計</button></header><PageStatisticsView datasets={typeof datasets === 'function' ? datasets() : datasets} note={note} names={names}/></>}
     </dialog></>;
 }
 function PageStatisticsView({ datasets, note, names }: { datasets: StatisticsDataset[]; note: string; names: Record<string,string> }) {

@@ -1,9 +1,9 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { lazy, memo, Suspense, useEffect, useMemo, useState } from 'react';
 import type { InternalControlCase, ScheduleKind, TaskItem, UserAccount, Vessel, VesselAttentionLevel, WeeklyAttentionKey } from './types';
-import { daysDiff, todayDate } from './runtimeUtils';
-import { taipeiDateKey } from './taipeiTime';
+import { todayDate } from './runtimeUtils';
+import { taipeiDateKey, taipeiDaysDiff } from './taipeiTime';
 import { dashboardVesselDisplayName } from './vesselDisplay';
-import { taskHasVessel, taskVesselIds } from './taskVesselScope';
+import { taskVesselIds } from './taskVesselScope';
 import { deriveVesselAttention, manualVesselAttentionAllowed, VESSEL_ATTENTION_LEVELS, vesselAttentionClass, vesselAttentionPriorityCount } from './vesselAttention';
 import QuickMorningPicker from './QuickMorningPicker';
 import FleetBriefButton from './FleetBriefButton';
@@ -17,7 +17,7 @@ import { automaticScheduleKind, formatCompleteScheduleDisplay, nextScheduleKind 
 import { userCanManageVesselByAssignmentOrDelegation } from './vesselDelegation';
 import { meetingCreatesVesselAbnormalAlert, type DashboardMeetingAlert } from './meetingVesselAttention';
 import VesselFilterControls from './VesselFilterControls';
-import VesselImportantSummary from './VesselImportantSummary';
+import ImportantSummary from './VesselImportantSummary';
 import { attentionFilterGroup, effectiveVesselManagerNames, emptyVesselFilterState, matchesVesselFilterGroups, shipTypeFilterOptions, supervisorIdsForVessel, vesselSupervisorOptions } from './vesselDashboardFilters';
 import { WEEKLY_ATTENTION_OPTIONS } from './weeklyAttention';
 import type { VesselAttentionSaveState } from './vesselAttentionSaveQueue';
@@ -28,6 +28,7 @@ import { itineraryOperationalSourceLabel, type ItineraryOperationalFeedRecord } 
 import type { ItineraryOperationalFeed } from './itinerary/useItineraryOperationalProjection';
 
 const ItineraryDashboard = lazy(() => import('./itinerary/ItineraryDashboard'));
+const VesselImportantSummary = memo(ImportantSummary);
 
 const attentionLevelLabel = (level: VesselAttentionLevel) => level === '特別關注' ? level : `${level}關注`;
 const automaticAttentionLevelLabel = (level: VesselAttentionLevel, hasPscWindow: boolean) =>
@@ -95,12 +96,27 @@ export default function Dashboard({ fleetRisk, user, itineraryActor, itineraryOp
     setItinerarySelected(previous => previous.filter(id => allowed.has(id)));
   }, [vessels]);
 
-  const abnormalMeetingsForVessel = (vesselId: string) => meetings.filter(meeting => meetingCreatesVesselAbnormalAlert(meeting, vesselId));
+  // Index the authorized card inputs, never the broader calendar feed. Keep source order
+  // and membership intact: delegated decisions can be shown without raising attention.
+  const recordsByVessel = useMemo(() => {
+    const groups = new Map<string, Pick<DashboardProps, 'tasks' | 'internalControlCases' | 'meetings'>>();
+    for (const vessel of vessels) groups.set(vessel.id, { tasks: [], internalControlCases: [], meetings: [] });
+    for (const task of tasks) {
+      for (const id of taskVesselIds(task)) groups.get(id)?.tasks.push(task);
+    }
+    for (const item of internalControlCases) groups.get(item.vesselId)?.internalControlCases.push(item);
+    for (const meeting of meetings) {
+      for (const id of new Set(meeting.vessels)) groups.get(id)?.meetings.push(meeting);
+    }
+    return groups;
+  }, [vessels, tasks, internalControlCases, meetings]);
 
-  const filterFactsByVessel = new Map(vessels.map(vessel => {
-    const vesselTasks = tasks.filter(task => taskHasVessel(task, vessel.id) && !taskIsClosedForVessel(task, vessel.id));
+  const filterFactsByVessel = useMemo(() => new Map(vessels.map(vessel => {
+    const records = recordsByVessel.get(vessel.id)!;
+    const vesselTasks = records.tasks.filter(task => !taskIsClosedForVessel(task, vessel.id));
     const attentionTasks = vesselAttentionTasks(vesselTasks);
-    const attentionResult = deriveVesselAttention(vessel, attentionTasks, abnormalMeetingsForVessel(vessel.id).length > 0, internalControlCases);
+    const hasAbnormalMeeting = records.meetings.some(meeting => meetingCreatesVesselAbnormalAlert(meeting, vessel.id));
+    const attentionResult = deriveVesselAttention(vessel, attentionTasks, hasAbnormalMeeting, records.internalControlCases);
     const attention = attentionResult.effective;
     return [vessel.id, {
       id: vessel.id,
@@ -112,7 +128,7 @@ export default function Dashboard({ fleetRisk, user, itineraryActor, itineraryOp
       tokyoRisk: riskRows.get(vessel.id)?.risk || null,
       supervisorIds: supervisorIdsForVessel(vessel, users),
     }] as const;
-  }));
+  })), [vessels, recordsByVessel, user, selected, riskRows, users]);
   const shipTypes = shipTypeFilterOptions(vessels);
   const supervisors = vesselSupervisorOptions(vessels, users, supervisorOrder);
 
@@ -146,14 +162,19 @@ export default function Dashboard({ fleetRisk, user, itineraryActor, itineraryOp
     setDashboardMode(mode === 'calendar' ? 'calendar' : 'itinerary');
   };
 
-  const visibleVesselIds = new Set(vessels.map(vessel => vessel.id));
-  const openTasks = tasks.filter(task => taskVesselIds(task).some(id => visibleVesselIds.has(id)) && !taskIsClosedForScope(task,[...visibleVesselIds]));
-  const urgentHighCount = openTasks.filter(task => task.priority === '急' || task.priority === '高').length;
-  const overdueCount = openTasks.filter(task => (daysDiff(task.expectedDate) ?? 0) < 0).length;
-  const updatedToday = vessels.filter(vessel => {
+  const { openTasks, urgentHighCount } = useMemo(() => {
+    const visibleVesselIds = new Set(vessels.map(vessel => vessel.id));
+    const scope = [...visibleVesselIds];
+    const openTasks = tasks.filter(task => taskVesselIds(task).some(id => visibleVesselIds.has(id)) && !taskIsClosedForScope(task, scope));
+    const urgentHighCount = openTasks.filter(task => task.priority === '急' || task.priority === '高').length;
+    return { openTasks, urgentHighCount };
+  }, [tasks, vessels]);
+  const today = todayDate();
+  const overdueCount = useMemo(() => openTasks.filter(task => (taipeiDaysDiff(task.expectedDate, today) ?? 0) < 0).length, [openTasks, today]);
+  const updatedToday = useMemo(() => vessels.filter(vessel => {
     const sourceUpdatedAt=itineraryOperationalFeed?.records[vessel.id]?.document?.updatedAt||vessel.updatedAt||vessel.position.updatedAt;
-    return taipeiDateKey(sourceUpdatedAt) === todayDate();
-  }).length;
+    return taipeiDateKey(sourceUpdatedAt) === today;
+  }).length, [vessels, itineraryOperationalFeed?.records, today]);
   const toggleMeeting = (id: string) => setSelected(selected.includes(id) ? selected.filter(item => item !== id) : [...selected, id]);
   const cycleSchedule = (vesselId: string, automaticKind: ScheduleKind) => setScheduleByVessel(previous => {
     const current = previous[vesselId] ?? automaticKind;
@@ -219,7 +240,7 @@ export default function Dashboard({ fleetRisk, user, itineraryActor, itineraryOp
           const active = vessel.weeklyAttention.includes(option.key);
           return <button type="button" key={option.key} disabled={!canEdit} className={`${active ? 'active' : ''} ${option.key === 'psc-window' ? 'psc' : ''}`} aria-pressed={active} onClick={() => onToggleAttention(vessel.id, option.key)}><i />{option.label}</button>;
         })}{attentionSaveState&&<div className={`weekly-attention-sync ${attentionSaveState.phase}`} role="status" title={attentionSaveState.message||''}>{attentionSaveState.phase==='error'?<button type="button" disabled={!canEdit} onClick={()=>onRetryAttentionSave(vessel.id)}>同步失敗，重試</button>:<span>{attentionSaveState.phase==='saving'?'同步中…':'待同步'}</span>}</div>}</div>
-        <VesselImportantSummary vessel={vessel} tasks={tasks} internalControlCases={internalControlCases} meetings={meetings} canDiscloseMeetingSubjects={canUseMeetings}/>
+        <VesselImportantSummary vessel={vessel} {...recordsByVessel.get(vessel.id)!} canDiscloseMeetingSubjects={canUseMeetings}/>
         <div className="ship-card-foot"><span className="task-mini"><i className="urgent">急 {urgent}</i><i className="high">高 {high}</i><i className="mid">中 {mid}</i><i className="low">低 {low}</i></span><div className="card-buttons no-print">{canEdit&&<button type="button" className={`btn small ${batchSelected.includes(vessel.id)?'green':'ghost'}`} aria-pressed={batchSelected.includes(vessel.id)} onClick={()=>setBatchSelected(batchSelected.includes(vessel.id)?batchSelected.filter(id=>id!==vessel.id):[...batchSelected,vessel.id])}>{batchSelected.includes(vessel.id)?'取消批量選取':'批量選取'}</button>}{canEdit && <button className="btn small" onClick={() => onEdit(vessel.id)}>快速更新</button>}{canCreateTasks && <button className="btn small ghost" onClick={() => onAddTask(vessel.id)}>新增要事</button>}{canUseMeetings&&<button className={`btn small ${selectedForMeeting ? 'pink' : 'ghost'}`} onClick={() => toggleMeeting(vessel.id)}>{selectedForMeeting ? '已選入會議' : '選入會議'}</button>}</div></div>
       </article>;
     })}</div>}

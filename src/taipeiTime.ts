@@ -8,19 +8,21 @@ function asDate(value: DateTimeInput): Date | undefined {
   return Number.isNaN(date.getTime()) ? undefined : date;
 }
 
+const taipeiFormatter = new Intl.DateTimeFormat('en-CA', {
+  timeZone: TAIPEI_TIME_ZONE,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hourCycle: 'h23',
+});
+
 function dateTimeParts(value: DateTimeInput) {
   const date = asDate(value);
   if (!date) return undefined;
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: TAIPEI_TIME_ZONE,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(date);
+  const parts = taipeiFormatter.formatToParts(date);
   const valueOf = (type: Intl.DateTimeFormatPartTypes) => parts.find(part => part.type === type)?.value || '';
   return {
     year: valueOf('year'),
