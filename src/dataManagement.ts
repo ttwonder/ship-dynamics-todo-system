@@ -46,6 +46,7 @@ export interface ShipDynamicsStorageStats {
   generatedAt: string;
   databaseTotalBytes: number;
   appDatabasePhysicalBytes: number;
+  physicalGroups?: {label:string;bytes:number}[];
   storageObjectBytes: number;
   storageObjectCount: number;
   currentStateBytes: number;
@@ -63,7 +64,7 @@ export interface ShipDynamicsStorageStats {
 type StorageStamp = 'currentRevision' | 'generatedAt' | 'sourceAuthority';
 export interface StorageSections {
   overview?: Pick<ShipDynamicsStorageStats, StorageStamp | 'databaseTotalBytes' | 'appDatabasePhysicalBytes'
-    | 'storageObjectBytes' | 'storageObjectCount' | 'staticSiteHost' | 'staticSiteInSupabase'>;
+    | 'physicalGroups' | 'storageObjectBytes' | 'storageObjectCount' | 'staticSiteHost' | 'staticSiteInSupabase'>;
   items?: Pick<ShipDynamicsStorageStats, StorageStamp | 'items' | 'collections' | 'currentStateBytes'>;
   history?: Pick<ShipDynamicsStorageStats, StorageStamp | 'revisions' | 'revisionHistoryCount' | 'revisionHistoryBytes'>;
 }
@@ -198,7 +199,7 @@ async function runRpc(
     const { data, error, status } = await supabase.rpc(name, params).abortSignal(controller.signal);
     if (error) {
       if (name === 'get_ship_dynamics_record_storage_stats_part_v1' && (status === 504 || status === 408)) {
-        throw new DataManagementRpcError('RPC_TIMEOUT', 'Statistics request timed out', false);
+        throw new DataManagementRpcError('RPC_TIMEOUT', 'Statistics request timed out', false, {status});
       }
       const code = String((error as { code?: unknown }).code || 'RPC_FAILED');
       if (code === 'PGRST202' || code === '42883') {
@@ -236,6 +237,19 @@ export async function getShipDynamicsStorageStats(
   const latest = await readBrowserAuthority(raw);
   if (!latest.admitted || !sameAuthority(binding, latest)) throw new DataManagementRpcError('SOURCE_CHANGED', '資料來源已變更，請重新刷新統計。', true);
   return normalizeStats(response, binding);
+}
+
+const physicalLabels: Record<string,string> = {
+  versions:'版本目錄（含目前版）', bases:'增量同步基準', archive:'共用歷史內容', current:'正式主資料及報告',
+  receipts:'操作回執', legacy:'舊版主資料與快照', itinerary:'Itinerary 及其歷史', other:'其他系統資料表',
+};
+function physicalBreakdown(response: Record<string,unknown>) {
+  const rows=response.physicalGroups;
+  if(!Array.isArray(rows) || !rows.length || rows.some(r=>!r || typeof r.key!=='string'
+    || !Object.prototype.hasOwnProperty.call(physicalLabels,r.key) || !isSize(r.bytes))
+    || new Set(rows.map(r=>r.key)).size!==rows.length
+    || rows.reduce((n,r)=>n+r.bytes,0)!==response.appDatabasePhysicalBytes) return undefined;
+  return rows.map(r=>({label:physicalLabels[r.key],bytes:r.bytes as number}));
 }
 
 function normalizeStats(response: Record<string, unknown>, binding: BrowserAuthority, includeInitial = false): ShipDynamicsStorageStats {
@@ -276,6 +290,7 @@ function normalizeStats(response: Record<string, unknown>, binding: BrowserAutho
     sourceAuthority: binding,
     generatedAt: asText(response.generatedAt),
     databaseTotalBytes: asNonNegativeNumber(response.databaseTotalBytes),
+    physicalGroups: physicalBreakdown(response),
     appDatabasePhysicalBytes: asNonNegativeNumber(response.appDatabasePhysicalBytes),
     storageObjectBytes: asNonNegativeNumber(response.storageObjectBytes),
     storageObjectCount: asInteger(response.storageObjectCount),
@@ -353,7 +368,10 @@ export async function loadStorageSections(
         // Role, configuration and API failures invalidate the entire request.
         if (!(error instanceof DataManagementRpcError) || error.definitive
           || !['57014','RPC_TIMEOUT','P0001'].includes(error.code)) throw error;
-        issues[section] = ['57014','RPC_TIMEOUT'].includes(error.code) ? '讀取逾時' : '讀取失敗';
+        const status = error.details.status;
+        issues[section] = error.code === '57014' ? '讀取逾時或被取消（資料庫 57014）'
+          : error.code === 'RPC_TIMEOUT' ? `讀取逾時（${status ? `HTTP ${status}` : `瀏覽器 ${RPC_TIMEOUT_MS / 1000} 秒`}）`
+          : '讀取失敗';
       }
       if (closed || !current()) return;
       await statsAuthority(raw, binding);

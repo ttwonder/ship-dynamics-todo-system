@@ -63,7 +63,7 @@ export async function run(){
    if(variant==='denied'){
     await until(()=>host.innerText.includes('無權讀取'),'denied');assert(!metrics(),'denied retained metrics');
    }else if(variant==='partial'||variant==='gateway'){
-    await until(()=>host.innerText.includes(variant==='partial'?'統計不完整':'讀取逾時'),'isolated '+variant);
+    await until(()=>host.innerText.includes(variant==='partial'?'統計不完整':'讀取逾時（HTTP 504）'),'isolated '+variant);
     assert(metrics()&&!host.innerText.includes('200 B'),'unverified history total');historyTab();
     assert(!host.querySelector('input[type=checkbox]'),'unverified history action exposed');
    }else{

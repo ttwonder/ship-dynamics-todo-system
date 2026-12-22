@@ -57,6 +57,64 @@ try {
   assert.equal(derive([voyage(1,coast),voyage(2,coast),voyage(3,leave)])[0].level,'A','multi-day stay and subsequent sailing confirm');
   const sameDay={...voyage(2,coast),at:'2026-01-06T17:30:00Z'};
   assert.equal(derive([voyage(1,coast),sameDay,voyage(3,leave)])[0].level,'B');
+  // A declared stop at a named facility is evidence, unlike a destination alone.
+  for(const [port,position] of [['GUANGZHOU,CN','COSCO GUANGZHOU SHIPYARD'],['Guangzhou COSCO shipyard','廣州中遠船廠'],
+      ['GUANGZHOU','广州港锚地'],['SHENZHEN CN','深圳碼頭'],['ZHANGJIAGANG','CNZJG'],['JIANGYIN','江陰錨地'],
+      ['TWMAL','MAILIAO ANCHORAGE'],['MAILIAO','AT MAILIAO / TW'],['SINGAPORE','SINGAPORE / SGP'],
+      ['NANTONG','南通港'],['VANCOUVER, CA','VANCOUVER ANCHORAGE'],['SHANGHAI, CN','上海港外錨地'],
+      ['BUNBURY AU','AT BUNBURY NO. 3 BERTH'],['NEWCASTLE K9','NEWCASTLE ANCHORAGE'],['LANSHAN','嵐山港錨地']]){
+    const x=derive([voyage(1,{port,position,navigation:'停泊'})])[0];
+    assert.equal(x.level,'A',port+' / '+position);assert.deepEqual(x.inferredDates,[]);
+  }
+  for(const [port,position] of [['GUANGZHOU','COSCO SHANGHAI SHIPYARD'],['GUANGZHOU','廣州或上海'],['GUANGZHOU','GUANGZHOU / SHENZHEN'],
+      ['GUANGZHOU','GUANGZHOU JP'],['MAILIAO','AT SEA BOUND FOR MAILIAO'],['SHANGHAI','上海往寧波'],['LOME','波斯灣'],
+      ['NEWCASTLE AU','NEWCASTLE UK'],['SINGAPORE','PORT KLANG / SINGAPORE'],['LOME','上個港口洛梅'],['JIANGYIN','江陰開往南通']]){
+    assert.equal(derive([voyage(1,{port,position,navigation:'停泊'})])[0].level,'C',port+' / '+position);
+  }
+  // A destination is not a position. Estuaries are more specific than countries.
+  const estuaryCases=[
+    ['GUANGZHOU','NEXT PORT: GUANGZHOU','停泊','C'],['GUANGZHOU','下一港：廣州','停泊','C'],
+    ['GUANGZHOU','DESTINATION GUANGZHOU','停泊','C'],['SHANGHAI','珠江口','拋錨','C'],
+    ['GUANGZHOU','長江口','拋錨','C'],['HONG KONG','长江口','停泊','C'],
+    ['SHANGHAI','長江口 珠江口','拋錨','C'],['QINGDAO','長江口','拋錨','C'],
+    ['SHANGHAI','長江口','拋錨','B'],['GUANGZHOU','珠江口','拋錨','B']
+  ];
+  const positions=estuaryCases.map(([port,position,navigation])=>derive([voyage(1,{port,position,navigation})])[0]);
+  assert.deepEqual(positions.map(c=>[c.port.name,c.evidence[0].state.position,c.level]),
+    estuaryCases.map(([port,position,,level])=>[port,position,level]));
+  for(const c of positions) assert.deepEqual(c.directDates,[]);
+  const guinea=derive([voyage(1,{...atSea,port:'LOME, TOGO',position:'幾內亞灣'})])[0];
+  assert.equal(guinea.level,'B');assert.deepEqual(guinea.directDates,[]);
+  assert.equal(derive([voyage(1,{...atSea,port:'SHENZHEN',position:'幾內亞灣'})])[0].level,'C');
+  // Empty position cannot use a plan alone; require a sustained, unique
+  // stay, same leg and explicit subsequent departure with the matching previous port.
+  const unlocated={...coast,position:'',prev:'KEELUNG'};
+  const reports=[voyage(1,unlocated),voyage(2,unlocated),voyage(3,leave)];
+  assert.deepEqual(derive(reports).map(x=>x.level),['B']);
+  assert.match(derive(reports)[0].reason,/位置未填/);
+  for(const rows of [reports.slice(0,2),[reports[0],reports[2]],
+      [reports[0],voyage(2,{...unlocated,token:'other'}),reports[2]],
+      [reports[0],voyage(2,{...unlocated,position:'青島'}),reports[2]],
+      [reports[0],reports[1],voyage(3,{...leave,prev:'SHANGHAI'})]]) assert.equal(derive(rows)[0].level,'C');
+  // A ship that postpones ETA in the very report of an anchorage: accept
+  // continuity only after subsequent independent same-leg stop evidence.
+  const later='2026-01-07T06:00:00Z';
+  const delayed=[{...voyage(1,{prev:'NINGBO'}),at:'2026-01-06T01:00:00Z'},
+    {...voyage(2,{...atSea,prev:'NINGBO',eta:later}),at:'2026-01-06T17:00:00Z'},
+    {...voyage(3,{navigation:'進港中',prev:'NINGBO',eta:later}),at:'2026-01-06T22:00:00Z'},
+    {...voyage(4,{...atSea,prev:'NINGBO',eta:later}),at:'2026-01-07T08:00:00Z'}];
+  const linked=derive(delayed);
+  assert.deepEqual(linked.map(x=>x.level),['B']);assert.deepEqual(linked[0].evidence.map(x=>x.version.revision),[2,4]);
+  assert.match(linked[0].reason,/ETA/);assert.deepEqual(linked[0].directDates,[]);
+  assert.deepEqual(derive(delayed.slice(0,3)).map(x=>x.level),['C']);
+  for(const [index,changes] of [[0,{eta:later}],[0,{navigation:'停泊'}],[1,{voy:''}],[1,{position:'QINGDAO'}],
+      [1,{eta:'2026-01-09T06:00:00Z'}],[2,{navigation:'航行'}],[2,{position:'QINGDAO'}],[3,{voy:'002'}],[3,{token:'other'}],
+      [3,{prev:'QINGDAO'}],[3,{position:'青島'}],[3,{navigation:'出港中'}]]){
+    const modified=structuredClone(delayed); Object.assign(modified[index].rows[0],changes);
+    assert.ok(derive(modified).some(x=>x.level==='C' && x.evidence.some(p=>p.version.revision===2)),JSON.stringify(changes));
+  }
+  const disputed=structuredClone(delayed);disputed[1].rows.push({...leg,port:'QINGDAO'});
+  assert.equal(derive(disputed)[0].level,'C');
   const unresolved=fields=>{
     const [c]=derive([voyage(1,{...atSea,...fields})]);
     assert.equal(c?.level,'C',JSON.stringify(fields));assert.deepEqual(c.inferredDates,[]);assert.ok(c.reason);

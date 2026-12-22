@@ -1,7 +1,7 @@
 import { Fragment, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { vesselHistoryDisplayName, vesselSelectionDisplayName } from '../vesselDisplay';
 import type { CallProps } from './PortCallButton';
-import { dateMatch, levelNames, local, unique, type DateMode, type PortCall } from './portHistory';
+import { dateMatch, levelNames, local, reviewLabel, unique, type DateMode, type PortCall } from './portHistory';
 import { PORT_HISTORY_REFRESH_MINUTES, usePortHistory } from './usePortHistory';
 import { sortShipItineraryVesselsByEnglishName, type ItineraryVesselNameSource } from '../itinerary/itineraryVesselDisplay';
 import { clean, portAlias } from './ports';
@@ -13,7 +13,7 @@ const stamp=(v:string)=>v.slice(0,10).replace(/-/g,'/');
 const clock=(d:Date)=>d.toLocaleTimeString('zh-TW',{hour12:false});
 const initial={area:'',country:'',port:'',from:'',to:'',kw:'',mode:'overlap' as DateMode};
 const distinct=(rows:PortCall[],key:'name'|'area'|'country')=>unique(rows.map(c=>c.port[key])).sort((a,b)=>a.localeCompare(b,'zh-TW'));
-const label=(x:PortCall)=>x.basis==='港名相符'?'':x.basis==='港名推定'?'推定':x.basis;
+const label=(x:PortCall)=>x.level==='C'?reviewLabel(x):x.basis==='港名相符'?'':x.basis==='港名推定'?'推定':x.basis;
 function range(x:PortCall) {
   if(!x.start) return '日期待核';
   if(x.start===x.end) return stamp(x.start);
@@ -67,6 +67,11 @@ export default function PortCalls({actor,vessels,initialShip,canExport,close}:Ca
         ...x.evidence.map(p=>p.leg.port)].join(' ')).includes(term)));
   },[calls,shipNames,filters]);
   const shown=matches.filter(x=>level.includes(x.level));
+  const reviewCounts=new Map<string,number>();
+  if(level==='C') for(const c of shown) {
+    const key=reviewLabel(c);
+    reviewCounts.set(key,(reviewCounts.get(key)||0)+1);
+  }
   const matchedShipIds=new Set(shown.map(x=>x.vesselId));
   const ships=[...shipNames.keys()].filter(id=>matchedShipIds.has(id));
   const gap=!!(from||to) && mode==='overlap' && shown.some(c=>!c.plan && !dateMatch(c,from,to,'exact'));
@@ -101,7 +106,7 @@ export default function PortCalls({actor,vessels,initialShip,canExport,close}:Ca
     </header>
     {rules&&<section className="pc-help">
       <b>A 高可信</b>：拋錨／停泊時港名相符，或多日船報、錨泊轉靠泊、作業與載況等線索之一獲後續航行及上一港佐證。<br/>
-      <b>B 高度可能</b>：位置只填海域，依拋錨／停泊、行程港和時間推定，不要求裝卸。<b>C 待核</b>：有狀態但港口不明或資料矛盾。<b>D 計畫</b>：無對應在港船報。<br/>
+      <b>B 高度可能</b>：按海域、在港狀態與行程時間推定；位置空白須同航次連續在港及後續離港佐證。<b>C 待核</b>：有狀態但港口不明或資料矛盾。<b>D 計畫</b>：無對應在港船報。<br/>
       預設 A+B。新船報可補強同段早期紀錄；「含推定」表示部分船報未寫明港名，點列可查各版依據。<br/>
       比對各版正式前兩列及相鄰版本，連續同港換碼頭合併。刪列連帶更新上一港只算一項線索；ETA 過期不算到港。拋錨不一定等泊，待令、加油另列。<br/>
       日期是保存時刻換算港口當地時間（LT），計畫列採預計日期。期間重疊不等於每天有船報；「僅有船報日」排除計畫與空檔。未查到不等於沒去過。<br/>
@@ -135,6 +140,7 @@ export default function PortCalls({actor,vessels,initialShip,canExport,close}:Ca
       {!progress&&!error&&result&&<>{result.added?`已讀取 ${result.added} 版`:'已核對，無新增版本'} · 點選列查看船報與修正依據</>}
       {error&&<span role="alert">{error}{result?' 暫顯上次結果，並非最新。':''}</span>}
       {invalid&&<span role="alert">起日不能晚於迄日。</span>}{exportError&&<span role="alert">{exportError}</span>}
+      {reviewCounts.size>0&&<span aria-label="待核原因">{[...reviewCounts].sort((a,b)=>b[1]-a[1]).map(([key,count])=>`${key} ${count}`).join(' · ')}</span>}
       {gap&&<span>部分日期為船報間隔，請用「僅有船報日」核實。</span>}
     </div>
     <div ref={screen} className="pc-screen" aria-busy={!!progress}>

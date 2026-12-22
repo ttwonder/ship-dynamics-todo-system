@@ -179,11 +179,11 @@ export default function DataManagementPanel({ currentUser }: Props) {
     const confirmed = window.confirm([
       `確定刪除 ${chosen.length} 份 Ship Dynamics 歷史版本？`,
       `版本：${revisionListLabel(chosen)}`,
-      `預估邏輯量：${formatDataBytes(selectedBytes)}`,
+      `所選邏輯量（非可釋放空間）：${formatDataBytes(selectedBytes)}`,
       `系統會自動分成 ${batchCount} 批，每批最多 ${MAX_REVISION_PRUNE_BATCH} 份。`,
       '',
       `目前正式 Revision r${stats.currentRevision}、待辦、船舶、會議、內控、操作紀錄與其他正常資料都不會刪除。`,
-      '刪除後無法復原；PostgreSQL 物理總量不一定立即縮小。',
+      '刪除後無法復原該版；不影響報告中心已保存的早會快照。物理總量不一定縮小。',
     ].join('\n'));
     if (!confirmed || !isCurrent()) return;
     const config = getSupabaseConfig();
@@ -275,13 +275,13 @@ export default function DataManagementPanel({ currentUser }: Props) {
   return <>
     <div className="management-master data-management-master">
       <div className="management-master-heading"><div><h2>數據管理</h2><small>Supabase 用量與安全清理</small></div><button className="btn small ghost" onClick={() => void refresh()} disabled={loading || acting}>{loading ? '讀取中…' : '↻ 刷新空間'}</button></div>
-      <div className="management-list">{nav.map(item => <button key={item.id} className={`management-list-item ${view === item.id ? 'active' : ''}`} onClick={() => setView(item.id)}><span className="management-avatar data">{item.icon}</span><span><b>{item.label}</b><small>{item.id === 'overview' ? '物理量與邏輯量分開' : item.id === 'items' ? '目前正式資料，只供判斷' : item.id === 'history' ? '只清理 revision snapshots' : '只管理每日報告快照'}</small></span><em>{item.meta}</em></button>)}</div>
+      <div className="management-list">{nav.map(item => <button key={item.id} className={`management-list-item ${view === item.id ? 'active' : ''}`} onClick={() => setView(item.id)}><span className="management-avatar data">{item.icon}</span><span><b>{item.label}</b><small>{item.id === 'overview' ? '物理量與邏輯量分開' : item.id === 'items' ? '目前正式資料，只供判斷' : item.id === 'history' ? '移除舊版還原入口' : '只管理每日報告快照'}</small></span><em>{item.meta}</em></button>)}</div>
       <div className="data-management-scope-note"><b>安全邊界</b><span>數據管理不直接刪除待辦、船舶、正式 Itinerary、備選行程、會議、內控、帳號或操作紀錄。</span></div>
     </div>
 
     <div className="management-detail data-management-detail">
       <div className="management-editor data-management-editor">
-        {view !== 'itinerary' && <div className="management-editor-heading"><div><h2>{view === 'overview' ? 'Supabase 空間使用' : view === 'items' ? '單項資料用量' : '歷史版本選擇性清理'}</h2><p>{view === 'overview' ? '資料庫物理量、目前內容、revision history 與 Storage 分開顯示。' : view === 'items' ? '逐分類及逐筆計算目前 payload 的 JSONB 邏輯量；不等於物理磁碟分攤。' : '由 Owner 人工勾選舊 revision；目前正式 revision 永久保護。'}</p></div>{displayed?.generatedAt && <small className="data-management-updated">更新：{formatTaipeiDateTime(displayed.generatedAt)}</small>}</div>}
+        {view !== 'itinerary' && <div className="management-editor-heading"><div><h2>{view === 'overview' ? 'Supabase 空間使用' : view === 'items' ? '單項資料用量' : '歷史版本選擇性清理'}</h2><p>{view === 'overview' ? '資料庫物理量、目前內容、revision history 與 Storage 分開顯示。' : view === 'items' ? '逐分類及逐筆計算目前 payload 的 JSONB 邏輯量；不等於物理磁碟分攤。' : '僅 Owner 可清理舊版。刪後不能還原該版；已保存的早會報告不會被刪除。'}</p></div>{displayed?.generatedAt && <small className="data-management-updated">更新：{formatTaipeiDateTime(displayed.generatedAt)}</small>}</div>}
 
         {errorText && <div className="data-management-message error" role="alert">{errorText}</div>}
         {notice && <div className="data-management-message success" role="status">{notice}</div>}
@@ -319,15 +319,30 @@ function Overview({ stats, usage, history }: {
       <article className="static"><small>網站程式檔</small><b>{stats.staticSiteHost}</b><span>HTML／JS／CSS 不佔 Supabase Storage。</span></article>
     </div>
     <section className="management-editor-section"><h3>目前內容與歷史邏輯量</h3><div className="management-editor-section-body"><div className="data-management-secondary-metrics"><span><small>目前雲端主資料</small><b>{usage?.currentRevision === stats.currentRevision ? formatDataBytes(usage.currentStateBytes) : '—'}</b></span><span><small>歷史版本合計</small><b>{versions ? formatDataBytes(versions.revisionHistoryBytes) : '—'}</b></span><span><small>歷史版本數</small><b>{versions?.revisionHistoryCount ?? '—'}</b></span><span><small>目前 Revision</small><b>r{stats.currentRevision}</b></span></div></div></section>
-    <div className="data-management-warning"><b>計量說明</b><p>資料庫總用量與本系統資料表用量是物理配置量，後者已包含在前者內，不能相加。單項／目前內容／歷史版本使用 <code>pg_column_size</code> 邏輯量；刪除後邏輯量會下降，但 MVCC、索引與 TOAST 頁面可能保留，因此物理量不一定立即縮小。</p></div>
+    {stats.physicalGroups && <section className="management-editor-section">
+      <h3>本系統實佔空間（含索引，按大小排列）</h3>
+      <div className="management-editor-section-body"><div className="data-management-table-wrap">
+        <table className="data-management-table"><thead><tr><th>資料類別</th><th>配置量</th><th>佔系統</th></tr></thead>
+          <tbody>{stats.physicalGroups.map(row=><tr key={row.label}><td>{row.label}</td><td>{formatDataBytes(row.bytes)}</td>
+            <td>{stats.appDatabasePhysicalBytes ? `${(row.bytes/stats.appDatabasePhysicalBytes*100).toFixed(1)}%` : '—'}</td>
+          </tr>)}</tbody>
+        </table>
+      </div></div>
+    </section>}
+    <div className="data-management-warning"><b>計量說明</b><p>資料庫總用量與本系統資料表用量是物理配置量，後者已包含在前者內，不能相加。單項／目前內容／歷史版本使用 <code>pg_column_size</code> 邏輯量；歷史合計會重複計入各版共用的資料，不是可釋放空間。清理後資料庫可能只回收供內部再用。</p></div>
   </>;
 }
 
 function ItemsView({ stats, items, query, setQuery, collection, setCollection }: { stats:NonNullable<StorageSections['items']>; items:NonNullable<StorageSections['items']>['items']; query:string; setQuery:(value:string)=>void; collection:string; setCollection:(value:string)=>void }) {
+  const pageSize = 200;
+  const [limit,setLimit] = useState(pageSize);
+  useEffect(()=>setLimit(pageSize),[query,collection,stats]);
   return <>
     <section className="management-editor-section"><h3>目前資料分類</h3><div className="management-editor-section-body"><div className="data-management-table-wrap"><table className="data-management-table"><thead><tr><th>資料分類</th><th>筆數</th><th>目前邏輯量</th><th>平均／筆</th></tr></thead><tbody>{stats.collections.map(row => <tr key={row.key}><td><b>{row.label}</b><small>{row.key}</small></td><td>{row.itemCount}</td><td>{formatDataBytes(row.logicalBytes)}</td><td>{row.itemCount ? formatDataBytes(row.logicalBytes / row.itemCount) : '—'}</td></tr>)}</tbody></table></div></div></section>
-    <section className="management-editor-section"><h3>逐筆邏輯量</h3><div className="management-editor-section-body"><div className="data-management-filters"><input value={query} onChange={event => setQuery(event.target.value)} placeholder="搜尋名稱或系統 ID…"/><select value={collection} onChange={event => setCollection(event.target.value)}><option value="all">全部分類</option>{stats.collections.filter(row => row.key !== 'settings').map(row => <option key={row.key} value={row.key}>{row.label}</option>)}</select><span>顯示 {items.length} 項</span></div><div className="data-management-table-wrap items"><table className="data-management-table"><thead><tr><th>分類</th><th>單項資料</th><th>系統 ID</th><th>邏輯量</th></tr></thead><tbody>{items.map(item => <tr key={`${item.collectionKey}:${item.id}`}><td>{item.collectionLabel}</td><td title={item.label}><b>{item.label}</b></td><td><code>{item.id}</code></td><td>{formatDataBytes(item.logicalBytes)}</td></tr>)}{!items.length && <tr><td colSpan={4} className="data-management-empty-row">沒有符合條件的資料。</td></tr>}</tbody></table></div></div></section>
-    <div className="data-management-warning safe"><b>只供人工判斷</b><p>這一頁不提供正式業務資料的刪除鍵。待辦、船舶、會議、內控、人員與操作紀錄必須沿用各自原本的權限、關聯與保存流程處理；只有「歷史版本清理」可移除獨立 revision snapshot。</p></div>
+    <section className="management-editor-section"><h3>逐筆邏輯量</h3><div className="management-editor-section-body"><div className="data-management-filters"><input value={query} onChange={event => setQuery(event.target.value)} placeholder="搜尋名稱或系統 ID…"/><select value={collection} onChange={event => setCollection(event.target.value)}><option value="all">全部分類</option>{stats.collections.filter(row => row.key !== 'settings').map(row => <option key={row.key} value={row.key}>{row.label}</option>)}</select><span>顯示 {items.length} 項</span></div><div className="data-management-table-wrap items"><table className="data-management-table"><thead><tr><th>分類</th><th>單項資料</th><th>系統 ID</th><th>邏輯量</th></tr></thead><tbody>{items.slice(0,limit).map(item => <tr key={`${item.collectionKey}:${item.id}`}><td>{item.collectionLabel}</td><td title={item.label}><b>{item.label}</b></td><td><code>{item.id}</code></td><td>{formatDataBytes(item.logicalBytes)}</td></tr>)}{!items.length && <tr><td colSpan={4} className="data-management-empty-row">沒有符合條件的資料。</td></tr>}</tbody></table>
+      {items.length>limit && <button className="btn small ghost" onClick={()=>setLimit(n=>n+pageSize)}>顯示更多（已列 {limit} / {items.length}）</button>}
+    </div></div></section>
+    <div className="data-management-warning safe"><b>只供人工判斷</b><p>這一頁不提供正式業務資料的刪除鍵。待辦、船舶、會議、內控、人員與操作紀錄必須沿用各自原本的權限、關聯與保存流程處理；只有「歷史版本清理」可移除舊版的還原入口。</p></div>
   </>;
 }
 
@@ -353,7 +368,7 @@ function HistoryView({ stats, owner, pending, acting, pruneProgress, selected, s
     return Array.from(next).sort((left, right) => right - left);
   });
   return <>
-    <div className="data-management-retention-head"><div><b>{owner ? `已人工選擇 ${selected.length} 份` : '管理員可查看；只有 Owner 可清理'}</b><span>{owner ? `預估邏輯量 ${formatDataBytes(selectedBytes)}｜可跨頁累積，刪除時每批最多 ${MAX_REVISION_PRUNE_BATCH} 份` : '正式資料與歷史版本均為唯讀'}</span></div>{owner && <><button className="btn small ghost data-management-page-select" title="可跨頁累積；再次點擊只取消目前頁" disabled={!selectablePageRevisions.length || acting || pending} onClick={togglePageSelection}>{pageFullySelected ? '取消當頁全部' : '勾選當頁全部'}</button><button className="btn small ghost" disabled={!selected.length || acting || pending} onClick={() => setSelected([])}>清除選擇</button><button className="btn danger" disabled={!selected.length || acting || pending} onClick={() => void onDelete()}>{acting ? (pruneProgress ? `刪除中 ${pruneProgress.completed}／${pruneProgress.total}` : '處理中…') : `刪除所選 ${selected.length} 份`}</button></>}</div>
+    <div className="data-management-retention-head"><div><b>{owner ? `已人工選擇 ${selected.length} 份` : '管理員可查看；只有 Owner 可清理'}</b><span>{owner ? `所選邏輯量（非可釋放空間） ${formatDataBytes(selectedBytes)}｜可跨頁累積，刪除時每批最多 ${MAX_REVISION_PRUNE_BATCH} 份` : '正式資料與歷史版本均為唯讀'}</span></div>{owner && <><button className="btn small ghost data-management-page-select" title="可跨頁累積；再次點擊只取消目前頁" disabled={!selectablePageRevisions.length || acting || pending} onClick={togglePageSelection}>{pageFullySelected ? '取消當頁全部' : '勾選當頁全部'}</button><button className="btn small ghost" disabled={!selected.length || acting || pending} onClick={() => setSelected([])}>清除選擇</button><button className="btn danger" disabled={!selected.length || acting || pending} onClick={() => void onDelete()}>{acting ? (pruneProgress ? `刪除中 ${pruneProgress.completed}／${pruneProgress.total}` : '處理中…') : `刪除所選 ${selected.length} 份`}</button></>}</div>
     <div className="data-management-history-pagination"><button className="btn small ghost" disabled={page <= 1} onClick={() => setPage(previous => Math.max(1, previous - 1))}>← 上一頁</button><label><span>第</span><select aria-label="歷史版本頁次" value={page} onChange={event => setPage(Number(event.target.value))}>{Array.from({ length: pageCount }, (_, index) => <option key={index + 1} value={index + 1}>{index + 1}</option>)}</select><span>／{pageCount} 頁</span></label><button className="btn small ghost" disabled={page >= pageCount} onClick={() => setPage(previous => Math.min(pageCount, previous + 1))}>下一頁 →</button><em>顯示 {stats.revisions.length ? pageStart + 1 : 0}–{Math.min(pageStart + pageRows.length, stats.revisions.length)}／共 {stats.revisions.length} 份</em></div>
     <div className="data-management-table-wrap history"><table className="data-management-table"><thead><tr><th>選擇</th><th>Revision</th><th>保存時間</th><th>保存者</th><th>單份邏輯量</th><th>保護狀態</th></tr></thead><tbody>{pageRows.map(row => <tr key={row.revision} className={row.current ? 'current' : selected.includes(row.revision) ? 'selected' : ''}><td>{row.current ? <span className="data-management-lock">🔒</span> : <input type="checkbox" aria-label={`選擇刪除 revision ${row.revision}`} disabled={!owner || pending || acting} checked={selected.includes(row.revision)} onChange={() => toggle(row.revision)}/>}</td><td><b>r{row.revision}</b></td><td>{row.savedAt ? formatTaipeiDateTime(row.savedAt) : '未記錄'}</td><td>{row.savedBy || '未記錄'}</td><td>{formatDataBytes(row.logicalBytes)}</td><td>{row.current ? <strong>目前正式版本｜不可刪</strong> : '歷史快照'}</td></tr>)}</tbody></table></div>
     <div className="data-management-warning danger"><b>刪除範圍</b><p>只會清理所勾選的歷史版本；不會改動目前版本、未勾選的歷史版本或正式業務資料。不會改動 Storage object、Lease 或一般操作紀錄。送出時會核對完整 revision 集合；預覽後若有新保存，整次 fail closed，不刪除任何版本。</p></div>

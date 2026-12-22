@@ -34,7 +34,7 @@ export function cargo(leg:Leg) {
 interface Point {
   version:Version; state:Leg; leg:Leg; port:Port; source:number; direct:boolean;
 }
-interface Group { points:Point[]; startIndex:number; endIndex:number; transition?:Version; plan?:boolean; issue?:string }
+interface Group { points:Point[]; startIndex:number; endIndex:number; transition?:Version; plan?:boolean; issue?:string; support?:string }
 const stop=(state:Leg)=>['拋錨','停泊','錨泊','靠泊','等泊'].includes(state.navigation || '');
 const present=(leg:Leg,at:string)=>!leg.eta || Date.parse(leg.eta)<=Date.parse(at);
 const hour=3600000;
@@ -80,10 +80,10 @@ function describe(group:Group, vesselId:string, total:number) {
   const worked=!anchorOnly && consistent && work.length===1;
   const corroborated=sailed && (stayed || berthed || worked);
   const named=evidence.some(p=>p.direct), inferred=evidence.some(p=>!p.direct);
-  const level:Level=group.plan?'D':group.issue?'C':named||corroborated?'A':'B';
+  const level:Level=group.plan?'D':group.issue?'C':named||(!group.support && corroborated)?'A':'B';
   const basis=group.plan?'計畫':group.issue?'待核':!named?'港名推定':inferred?'含推定':'港名相符';
   const reason=group.plan?'上一港與舊行程相符，沒有對應的在港船報。刪列可自帶上一港。':
-    group.issue || (named?'拋錨／停泊位置與行程港名相符。'+(inferred?'同段另含依行程推定的船報。':''):
+    group.issue || group.support || (named?'拋錨／停泊位置與行程港名相符。'+(inferred?'同段另含依行程推定的船報。':''):
     corroborated?`${berthed?'由拋錨轉為停泊':stayed?'跨日拋錨／停泊':'停泊作業和載況變化相符'}，後續離港或航行填報的上一港相符。港名為推定。`:
     '拋錨／停泊時只報概略位置，依當期唯一相符的行程港及時間推定。');
   const observed=group.plan?[]:actions;
@@ -136,15 +136,69 @@ export function dateMatch(c:PortCall,from:string,to:string,mode:DateMode) {
 const unknownPort:Port={name:'港名未定',zh:'',area:'未分類',country:'未分類'};
 const sameVoyage=(a:Leg,b:Leg)=>!a.voy || !b.voy || a.voy.trim()===b.voy.trim();
 const carried='換港後仍沿用上一筆位置及停泊狀態，未能確認新港。';
+const missingPosition='位置未填，尚缺同航次連續在港及離港佐證。';
+const timeMismatch='缺少相符的行程時間，無法只依海域指定港口。';
+export function reviewLabel(c:PortCall) {
+  if(c.level!=='C') return '';
+  if(c.reason===missingPosition) return '未填位置';
+  if(c.reason===carried) return '沿用舊位置';
+  if(c.reason===timeMismatch) return '時間不符';
+  if(c.port.name===unknownPort.name) return '港名未定';
+  if(c.reason.startsWith('位置港名')) return '港名不符';
+  if(c.reason.startsWith('位置文字')) return '位置不明';
+  if(c.reason.startsWith('填報海域')) return '海域不符';
+  if(c.reason.startsWith('同期')) return '多港重疊';
+  return '短時更正';
+}
+const hasSecondCandidate=(v:Version,port:Port)=>{
+  const other=v.rows[1];
+  return !!other && !samePort(identify(other.port),port) && (!other.eta || timely(other,v.at));
+};
+// An empty location is weaker than a named port. Never let a plan or an
+// automatically copied previous port promote it on its own, or above B.
+function corroborateBlank(g:Group,versions:Version[]) {
+  if(g.issue!==missingPosition || !g.transition || g.transition!==versions[g.endIndex+1]) return;
+  const first=g.points[0], last=g.points[g.points.length-1], after=g.transition.rows[0];
+  if(!first.leg.token || !first.leg.voy?.trim() || !after || !['航行','出港中'].includes(after.navigation||'') ||
+    !samePort(first.port,identify(after.prev)) || samePort(first.port,identify(after.port)) ||
+    g.endIndex-g.startIndex+1!==g.points.length || ms(last.version.at)-ms(first.version.at)<6*hour ||
+    ms(g.transition.at)<ms(last.version.at) || ms(g.transition.at)-ms(last.version.at)>72*hour) return;
+  if(!g.points.every(p=>p.leg===p.state && p.leg.token===first.leg.token && p.leg.voy===first.leg.voy &&
+      p.state.prev===first.state.prev && samePort(first.port,p.port) && timely(p.leg,p.version.at) &&
+      !hasSecondCandidate(p.version,p.port))) return;
+  g.issue='';g.support='位置未填；同航次持續拋錨／停泊，時間與唯一行程港相符，後續離港船報的上一港一致。僅作推定。';
+}
+
+// Join an early anchor to a later independently eligible stay only if the
+// preceding sailing report already put this same leg at its original ETA.
+function bridgeRevisedEta(early:Group, next:Group, versions:Version[]) {
+  if(early.issue!==timeMismatch || early.transition || early.points.length!==1 || next.plan || next.issue || next.support) return false;
+  const a=early.points[0], b=next.points[0], before=versions[early.startIndex-1];
+  const leg=before?.rows[0], from=ms(a.version.at), to=ms(b.version.at), delay=ms(a.leg.eta)-from;
+  if(!leg || leg.navigation!=='航行' || !['拋錨','錨泊','等泊'].includes(a.state.navigation||'') ||
+      !a.leg.token || !a.leg.voy?.trim() || a.leg!==a.state || b.leg!==b.state ||
+      !(delay>0 && delay<=24*hour && to>=from+delay && to-from<=48*hour) ||
+      !(from>=ms(before.at) && from-ms(before.at)<=48*hour && timely(leg,a.version.at)) ||
+      !timely(b.leg,b.version.at) || next.startIndex-early.endIndex>2) return false;
+  return versions.slice(early.startIndex-1,next.startIndex+1).every(v=>{
+    const r=v.rows[0];
+    if(!r || r.token!==a.leg.token || r.voy!==a.leg.voy || r.prev!==a.state.prev ||
+      !samePort(identify(r.port),a.port) || hasSecondCandidate(v,a.port)) return false;
+    if(v===before || v===a.version || v===b.version) return true;
+    return r.navigation==='進港中' && ms(v.at)>=from && ms(v.at)<=to &&
+      (samePort(identify(r.position),a.port) || (areaOnly(r.position) && !areaConflict(r.position,a.port)));
+  });
+}
 function classifyStop(point:Point,ambiguous:boolean,copied:boolean,continuing:boolean) {
   const {state,leg,port,version}=point;
   if(port===unknownPort) return '行程港名未定、多港並列或國別衝突，無法指定單一港口。';
   if(point.direct) return '';
   if(copied) return carried;
   if(ambiguous) return '同期有多個可能的行程港，位置不足以區分。';
-  if(!areaOnly(state.position)) return '位置未填、與行程港不符或含航行／多港字樣。';
+  if(!state.position?.trim()) return missingPosition;
+  if(!areaOnly(state.position)) return identify(state.position)?'位置港名與行程港不符。':'位置文字無法辨認單一港口或海域，請核對原填報。';
   if(areaConflict(state.position,port)) return '填報海域與行程港所在區域不符。';
-  if(!timely(leg,version.at) && !(continuing && present(leg,version.at))) return '缺少相符的行程時間，無法只依海域指定港口。';
+  if(!timely(leg,version.at) && !(continuing && present(leg,version.at))) return timeMismatch;
   return '';
 }
 
@@ -237,5 +291,15 @@ export function deriveCalls(vesselId:string,versions:Version[]) {
     if((same && next.state.navigation==='航行') || rerouted)
       g.issue=`短時間內同一行程已改${rerouted?'港':'為航行'}（v${next.version.revision}），可能為填報更正。`;
   }
-  return groups.map(g=>describe(g,vesselId,versions.length));
+  const resolved:Group[]=[];
+  for(const g of groups){
+    corroborateBlank(g,versions);
+    const early=resolved[resolved.length-1];
+    if(early && bridgeRevisedEta(early,g,versions)) {
+      g.startIndex=early.startIndex;g.points.unshift(...early.points);resolved.pop();
+      g.support=`拋錨時延後 ETA；同航次前版 v${versions[early.startIndex-1].revision} 的原 ETA 已到，後續有相符在港船報。首筆為推定，非實到時間。`;
+    }
+    resolved.push(g);
+  }
+  return resolved.map(g=>describe(g,vesselId,versions.length));
 }

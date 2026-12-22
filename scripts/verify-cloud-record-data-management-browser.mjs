@@ -29,12 +29,13 @@ const fill=async(selector,text)=>{
 };
 const text=()=>evaluate("document.body?.innerText||''");
 try{
- qa=await createRecordStorageLocalQa({dataManagement:true,browserAuthority:true});
+ qa=await createRecordStorageLocalQa({dataManagement:true,browserAuthority:true,hmr:false});
  const {installMorningOracle,schedulerSql}=await import('./record-daily-morning-local-fixture.mjs');
  await installMorningOracle(qa.db);await qa.db.exec(fs.readFileSync(schedulerSql,'utf8'));
  for(const file of ['supabase/migrations/20260904161000_appdata_compact_ack_receipts.sql','supabase/migrations/20260817143000_data_management_storage.sql','supabase/migrations/20260818154500_data_management_prune_batch_limit.sql','supabase/normalized-legacy-cutover.sql','supabase/development/20260911_legacy_report_workspace_binding.sql','supabase/development/20260911_business_quiescence.sql','supabase/development/20260911_paused_record_legacy_transfer.sql','supabase/development/20260911_source_authority_publication.sql','supabase/development/20260912_browser_source_authority.sql'])await qa.db.exec(fs.readFileSync(file,'utf8'));
  await publishOriginalStats(qa.db);
  await qa.db.exec(readSql(statsPatch));
+ await qa.db.exec(readSql('supabase/migrations/20261222205500_record_storage_light_reads.sql'));
  assert.equal((await fetch(`${qa.origin}/__qa/health`)).status,200);
  const chrome='C:/Program Files/Google/Chrome/Application/chrome.exe';assert.ok(fs.existsSync(chrome));
  browser=spawn(chrome,['--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check','--disable-background-networking','--remote-debugging-port=0',`--user-data-dir=${profile}`,'about:blank'],{stdio:'ignore'});
@@ -73,7 +74,7 @@ try{
  const snapshots=new Map();for(let n=1;n<=7;n++)snapshots.set(n,await history(n));
  const frozenTables=['ship_dynamics_record_workspaces','ship_dynamics_record_collections','ship_dynamics_records','ship_dynamics_record_history','ship_dynamics_record_task_progress','ship_dynamics_record_task_progress_history','ship_dynamics_record_read_bases','ship_dynamics_record_receipts','ship_dynamics_app_state','ship_dynamics_app_revisions'];
  const frozen=async()=>Object.fromEntries(await Promise.all(frozenTables.map(async table=>[table,(await qa.db.query(`select to_jsonb(t) value from ${table} t order by to_jsonb(t)::text`)).rows])));
- const before=await frozen();assert.match(await text(),/只會清理所勾選的歷史版本；不會改動目前版本、未勾選的歷史版本或正式業務資料。/);
+ const before=await frozen();assert.match(await text(),/已保存的早會報告/);assert.match(await text(),/不能還原/);assert.match(await text(),/只會清理所勾選的歷史版本；不會改動目前版本、未勾選的歷史版本或正式業務資料。/);
  assert.equal(await evaluate("document.querySelectorAll('input[aria-label=\"選擇刪除 revision 7\"]').length"),0);
  evidence.scenarios.push('original main.tsx App site/personnel login -> Management navigation -> DataManagement stats/head7/selectable history');
  // Controlled SQLSTATE in the private DB; the real aggregate would also fail here.
@@ -85,9 +86,10 @@ try{
  const ready=()=>until(()=>evaluate("Boolean(document.querySelector('.data-management-master .management-master-heading button:not(:disabled)'))"),'stats finished');
  await ready();await click('↻ 刷新空間');await ready();
  assert.ok(qa.metrics.some(m=>m.status==='SQL_ERROR'&&m.code==='57014'));
- assert.match(await text(),/歷史版本.*逾時/);assert.doesNotMatch(await text(),/效能修補 SQL|對帳上次操作/);
+ assert.match(await text(),/歷史版本.*逾時.*57014/);assert.doesNotMatch(await text(),/效能修補 SQL|對帳上次操作/);
  assert.equal(await evaluate("document.querySelectorAll('.data-management-table-wrap.history input').length"),0);
  await nav('空間總覽');
+ assert.match(await text(),/版本目錄/);assert.match(await text(),/增量同步基準/);
  assert.equal(await evaluate("document.querySelectorAll('.data-management-metrics article').length"),4,'history timeout must not blank overview');
  assert.match(await evaluate("document.querySelector('.data-management-secondary-metrics').innerText"),/r7/);
  assert.doesNotMatch(await evaluate("document.querySelector('.data-management-secondary-metrics').innerText"),/歷史版本合計\s*0 B/);
@@ -133,10 +135,11 @@ finally{
  evidence.metrics=qa?.metrics||[];
  fs.writeFileSync(path.join(output,'evidence.json'),JSON.stringify(evidence,null,2));
  if(ws?.readyState===WebSocket.OPEN){try{await call('Browser.close',{},null);}catch{}ws.close();}
- if(browser){try{await until(()=>browser.exitCode!==null,'owned Chrome closed',5000);}catch{browser.kill();}}
+ const stopped=()=>!browser || browser.exitCode!==null || browser.signalCode!=null;
+ if(browser){try{await until(stopped,'owned Chrome closed',8000);}catch{browser.kill();await until(stopped,'owned Chrome exit');}}
  try{if(qa)await qa.close();}catch(error){failure??=error;}
  if(!failure){try{fs.rmSync(profile,{recursive:true,force:true});}catch{}}
- try{if(qa)await assert.rejects(()=>fetch(qa.origin+'/__qa/health'));assert.ok(!browser||browser.exitCode!==null);evidence.cleanup={httpStopped:true,chromeStopped:true};}catch(error){failure??=error;evidence.cleanup={error:error.message};}
+ try{if(qa)await assert.rejects(()=>fetch(qa.origin+'/__qa/health'));assert.ok(stopped());evidence.cleanup={httpStopped:true,chromeStopped:true};}catch(error){failure??=error;evidence.cleanup={error:error.message};}
  fs.writeFileSync(path.join(output,'evidence.json'),JSON.stringify(evidence,null,2));
  if(failure)process.exitCode=1;
 }

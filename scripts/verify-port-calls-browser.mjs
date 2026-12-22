@@ -145,6 +145,7 @@ try{
    const old=count();assert.deepEqual(await grades(),['A','B']);
    for(const [k,port] of [['A','SINGAPORE'],['B','KAOHSIUNG'],['C','JIAXING'],['D','NINGBO']]) {
      await choose(k,1);assert.deepEqual(await grades(),[k]);assert.ok((await rows())[0].includes(port));
+     if(k==='C') {assert.match((await rows())[0],/港名不符/);assert.match(await txt(),/港名不符 1/);}
    }
    await choose('ABCD',4);assert.deepEqual(await grades(),['A','B','C','D']);await screen('all-grades');
    await click('篩選',modal);await select('日期比對','exact');await ready(3);assert.deepEqual(await grades(),['A','B','C']);
@@ -171,6 +172,7 @@ try{
    assert.deepEqual(await grades(),['A','A']);assert.match((await rows())[1],/02\/01.*02\/02/);
    await choose('ABCD',4);const sheet=await download('all');assert.equal(sheet.rowCount,5);
    assert.deepEqual([2,3,4,5].map(i=>sheet.getCell(`A${i}`).value),['A 高可信','A 高可信','C 待核','D 計畫']);
+   assert.equal(sheet.getCell('W4').value,'QINGDAO');assert.equal(sheet.getCell('X4').value,'JIAXING');
    assert.equal(sheet.getCell('T3').value,'2026-02-02');assert.equal(sheet.getCell('U3').value,'2026-02-01');
    assert.equal(sheet.getCell('F3').value,'2026-02-01、2026-02-02');assert.equal(sheet.getCell('M3').value,'Revised 140 MT');
    assert.match(sheet.getCell('C5').value,/計畫/);assert.ok(!sheet.getCell('F5').value);assert.equal(sheet.getCell('V5').value,'v135');
