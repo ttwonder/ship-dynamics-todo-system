@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {publishOriginalStats,readSql,statsPatch} from './record-storage-sections-fixture.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -28,7 +29,12 @@ const fill=async(selector,text)=>{
 };
 const text=()=>evaluate("document.body?.innerText||''");
 try{
- qa=await createRecordStorageLocalQa({dataManagement:true});
+ qa=await createRecordStorageLocalQa({dataManagement:true,browserAuthority:true});
+ const {installMorningOracle,schedulerSql}=await import('./record-daily-morning-local-fixture.mjs');
+ await installMorningOracle(qa.db);await qa.db.exec(fs.readFileSync(schedulerSql,'utf8'));
+ for(const file of ['supabase/migrations/20260904161000_appdata_compact_ack_receipts.sql','supabase/migrations/20260817143000_data_management_storage.sql','supabase/migrations/20260818154500_data_management_prune_batch_limit.sql','supabase/normalized-legacy-cutover.sql','supabase/development/20260911_legacy_report_workspace_binding.sql','supabase/development/20260911_business_quiescence.sql','supabase/development/20260911_paused_record_legacy_transfer.sql','supabase/development/20260911_source_authority_publication.sql','supabase/development/20260912_browser_source_authority.sql'])await qa.db.exec(fs.readFileSync(file,'utf8'));
+ await publishOriginalStats(qa.db);
+ await qa.db.exec(readSql(statsPatch));
  assert.equal((await fetch(`${qa.origin}/__qa/health`)).status,200);
  const chrome='C:/Program Files/Google/Chrome/Application/chrome.exe';assert.ok(fs.existsSync(chrome));
  browser=spawn(chrome,['--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check','--disable-background-networking','--remote-debugging-port=0',`--user-data-dir=${profile}`,'about:blank'],{stdio:'ignore'});
@@ -70,6 +76,30 @@ try{
  const before=await frozen();assert.match(await text(),/只會清理所勾選的歷史版本；不會改動目前版本、未勾選的歷史版本或正式業務資料。/);
  assert.equal(await evaluate("document.querySelectorAll('input[aria-label=\"選擇刪除 revision 7\"]').length"),0);
  evidence.scenarios.push('original main.tsx App site/personnel login -> Management navigation -> DataManagement stats/head7/selectable history');
+ // Controlled SQLSTATE in the private DB; the real aggregate would also fail here.
+ const helper=(await qa.db.query("select pg_get_functiondef('public.ship_dynamics_record_version_sizes_v1(text)'::regprocedure) ddl")).rows[0].ddl;
+ await qa.db.exec(`create or replace function public.ship_dynamics_record_version_sizes_v1(p_workspace_key text)
+   returns table(revision integer, saved_at timestamptz, logical_bytes bigint) language plpgsql stable security invoker
+   set search_path=pg_catalog,public as $$ begin raise sqlstate '57014' using message='QA cancelled history'; end; $$`);
+ const nav=label=>clickContaining('.data-management-master .management-list-item',label);
+ const ready=()=>until(()=>evaluate("Boolean(document.querySelector('.data-management-master .management-master-heading button:not(:disabled)'))"),'stats finished');
+ await ready();await click('↻ 刷新空間');await ready();
+ assert.ok(qa.metrics.some(m=>m.status==='SQL_ERROR'&&m.code==='57014'));
+ assert.match(await text(),/歷史版本.*逾時/);assert.doesNotMatch(await text(),/效能修補 SQL|對帳上次操作/);
+ assert.equal(await evaluate("document.querySelectorAll('.data-management-table-wrap.history input').length"),0);
+ await nav('空間總覽');
+ assert.equal(await evaluate("document.querySelectorAll('.data-management-metrics article').length"),4,'history timeout must not blank overview');
+ assert.match(await evaluate("document.querySelector('.data-management-secondary-metrics').innerText"),/r7/);
+ assert.doesNotMatch(await evaluate("document.querySelector('.data-management-secondary-metrics').innerText"),/歷史版本合計\s*0 B/);
+ fs.writeFileSync(path.join(output,'partial-overview.png'),Buffer.from((await call('Page.captureScreenshot',{format:'png'})).data,'base64'));
+ await nav('單項資料用量');await fill('.data-management-filters input','qa-owner');
+ await until(async()=> (await text()).includes('顯示 1 項'),'search still available');
+ assert.match(await evaluate("document.querySelector('.data-management-detail')?.innerText||''"),/QA OWNER/);
+ assert.equal(qa.metrics.filter(m=>m.rpc.startsWith('prune_')).length,0);
+ await qa.db.exec(helper);await nav('歷史版本清理');await click('↻ 刷新空間');await ready();
+ assert.equal(await evaluate("document.querySelectorAll('.data-management-table-wrap.history input').length"),6);
+ assert.equal(qa.metrics.filter(m=>m.rpc==='get_ship_dynamics_record_storage_stats_v1'||m.rpc==='get_ship_dynamics_storage_stats').length,0);
+ evidence.scenarios.push('controlled SQL 57014: physical overview and searchable items available; no stale history controls, no aggregate fallback, manual recovery');
  for(const [revision,lost] of [[1,false],[3,true]]){
   if(lost)qa.loseNextPruneAck();
   const pos=await evaluate(`(()=>{const n=document.querySelector('input[aria-label="選擇刪除 revision ${revision}"]');n.scrollIntoView({block:'center'});const r=n.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()`);
@@ -86,7 +116,7 @@ try{
    const writes=qa.metrics.filter(m=>m.rpc==='prune_ship_dynamics_record_revision_history_v1'&&m.status==='SQL_OK'&&m.operationId===dropped.operationId);assert.equal(writes.length,2);
    evidence.scenarios.push('original Panel lost ACK -> reload -> same operation explicit reconciliation -> pending cleared after SQL replay');
   }else{await until(async()=> (await text()).includes('歷史版本已刪除：1 份'),'normal prune ACK');evidence.scenarios.push('original Panel manual checkbox/original confirm -> SQL prune ACK -> stats refresh/readback');}
-  await until(()=>evaluate(`!document.querySelector('input[aria-label="選擇刪除 revision ${revision}"]')`),'deleted row absent');snapshots.delete(revision);
+  await ready();await until(()=>evaluate(`!document.querySelector('input[aria-label="選擇刪除 revision ${revision}"]')`),'deleted row absent');snapshots.delete(revision);
   for(const [n,payload] of snapshots)assert.deepEqual(await history(n),payload);
   assert.deepEqual(await qa.read(),appBefore);assert.deepEqual(await qa.itinerarySnapshot(),formalBefore);assert.deepEqual(await frozen(),before);
  }

@@ -45,6 +45,7 @@ export async function createRecordStorageLocalQa({manualReportAuthority=false,br
   ...(taskMember?Object.fromEntries(['save_ship_dynamics_task_member_v1','get_ship_dynamics_task_member_receipt_v1'].map(name=>[name,['p_workspace_key','p_operation_id','p_task_id','p_vessel_id','p_command:jsonb','p_expected:jsonb','p_actor_user_id','p_actor_guard:jsonb','p_lock_guards:jsonb']])):{}),
   ...(taskMember?{read_ship_dynamics_task_member_v1:['p_workspace_key','p_task_id','p_vessel_id','p_actor_user_id'],renew_ship_dynamics_task_member_lock_v1:['p_workspace_key','p_section_key','p_locked_by','p_lease_version','p_ttl_seconds:integer'],release_ship_dynamics_task_member_lock_v1:['p_workspace_key','p_section_key','p_locked_by','p_lease_version']}:{}),
   get_ship_dynamics_record_storage_stats_v1:['p_workspace_key','p_actor_user_id'],
+  get_ship_dynamics_record_storage_stats_part_v1:['p_workspace_key','p_actor_user_id','p_section'],
   prune_ship_dynamics_record_revision_history_v1:['p_workspace_key','p_actor_user_id','p_operation_id:uuid','p_expected_revisions:jsonb','p_delete_revisions:jsonb'],
   sd_itinerary_record_report_save_manual_v1:['p_workspace_key','p_actor_user_id','p_operation_id:uuid'],
   sd_itinerary_record_report_list_v1:['p_workspace_key','p_actor_user_id','p_page:integer','p_page_size:integer'],
@@ -140,7 +141,7 @@ export async function createRecordStorageLocalQa({manualReportAuthority=false,br
      try{
       const value=await db.transaction(async tx=>{
        if(trace)trace.sqlStartedMs=performance.timeOrigin+performance.now();
-       if(browserAuthority&&name==='read_ship_dynamics_browser_authority_v1'||shipExcel&&Object.hasOwn(shipExcelRpcArgs,name)||shipInternalControl&&Object.hasOwn(shipInternalControlRpcArgs,name)||shipInternalControlDownload&&Object.hasOwn(shipInternalControlDownloadRpcArgs,name)||shipTracking&&['ship_dynamics_tracking_public_v1','read_ship_dynamics_tracking_statistics_public_v1','read_ship_dynamics_tracking_statistics_public_v2'].includes(name))await tx.exec('set local role anon');
+       if(name==='get_ship_dynamics_record_storage_stats_part_v1'||browserAuthority&&name==='read_ship_dynamics_browser_authority_v1'||shipExcel&&Object.hasOwn(shipExcelRpcArgs,name)||shipInternalControl&&Object.hasOwn(shipInternalControlRpcArgs,name)||shipInternalControlDownload&&Object.hasOwn(shipInternalControlDownloadRpcArgs,name)||shipTracking&&['ship_dynamics_tracking_public_v1','read_ship_dynamics_tracking_statistics_public_v1','read_ship_dynamics_tracking_statistics_public_v2'].includes(name))await tx.exec('set local role anon');
        await tx.query("select set_config('request.headers',$1,true)",[JSON.stringify({'x-forwarded-for':'192.0.2.30','cf-ipcountry':'TW'})]);
        const params=args.map(arg=>{const[key,type]=arg.split(':');if(body[key]==null)return null;return type==='jsonb'?JSON.stringify(body[key]):body[key];});
        const result=(await tx.query(`select public.${name}(${args.map((arg,index)=>`$${index+1}::${arg.split(':')[1]||'text'}`).join(',')}) as result`,params)).rows[0].result;

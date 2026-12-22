@@ -60,6 +60,16 @@ export interface ShipDynamicsStorageStats {
   logicalMetric: 'current_content_and_revision_history';
 }
 
+type StorageStamp = 'currentRevision' | 'generatedAt' | 'sourceAuthority';
+export interface StorageSections {
+  overview?: Pick<ShipDynamicsStorageStats, StorageStamp | 'databaseTotalBytes' | 'appDatabasePhysicalBytes'
+    | 'storageObjectBytes' | 'storageObjectCount' | 'staticSiteHost' | 'staticSiteInSupabase'>;
+  items?: Pick<ShipDynamicsStorageStats, StorageStamp | 'items' | 'collections' | 'currentStateBytes'>;
+  history?: Pick<ShipDynamicsStorageStats, StorageStamp | 'revisions' | 'revisionHistoryCount' | 'revisionHistoryBytes'>;
+}
+export type StorageSection = keyof StorageSections;
+export type StorageIssues = Partial<Record<StorageSection, string>>;
+
 export interface RevisionPruneRequest {
   operationId: string;
   actorUserId: string;
@@ -150,7 +160,7 @@ export function dataManagementErrorMessage(error: unknown) {
     CURRENT_REVISION_HISTORY_MISSING: '目前正式 Revision 的歷史列缺失；為避免誤刪，已停止。',
     BATCH_LIMIT_EXCEEDED: '單次最多刪除 100 份歷史版本；本次未刪除，請只勾選目前一頁。',
     PRUNE_BATCH_TIMEOUT: '歷史版本刪除逾時，結果尚未確認；請勿建立新刪除，應使用同一 operation 對帳。',
-    '57014': 'Supabase 空間統計逾時；未刪除任何資料。請先套用數據管理效能修補 SQL，再重新刷新。',
+    '57014': 'Supabase 空間統計逾時；未刪除任何資料。請稍後刷新空間。',
     RPC_TIMEOUT: '連線逾時，刪除結果尚未確認；請使用「對帳上次操作」。',
   };
   if (code && map[code]) return map[code];
@@ -185,8 +195,11 @@ async function runRpc(
   const controller = new AbortController();
   const timer = globalThis.setTimeout(() => controller.abort(), RPC_TIMEOUT_MS);
   try {
-    const { data, error } = await supabase.rpc(name, params).abortSignal(controller.signal);
+    const { data, error, status } = await supabase.rpc(name, params).abortSignal(controller.signal);
     if (error) {
+      if (name === 'get_ship_dynamics_record_storage_stats_part_v1' && (status === 504 || status === 408)) {
+        throw new DataManagementRpcError('RPC_TIMEOUT', 'Statistics request timed out', false);
+      }
       const code = String((error as { code?: unknown }).code || 'RPC_FAILED');
       if (code === 'PGRST202' || code === '42883') {
         throw new DataManagementRpcError('DATA_MANAGEMENT_SQL_NOT_DEPLOYED', error.message, true);
@@ -222,6 +235,10 @@ export async function getShipDynamicsStorageStats(
 
   const latest = await readBrowserAuthority(raw);
   if (!latest.admitted || !sameAuthority(binding, latest)) throw new DataManagementRpcError('SOURCE_CHANGED', '資料來源已變更，請重新刷新統計。', true);
+  return normalizeStats(response, binding);
+}
+
+function normalizeStats(response: Record<string, unknown>, binding: BrowserAuthority, includeInitial = false): ShipDynamicsStorageStats {
   const revisions = asArray(response.revisions).map(value => {
     const row = asObject(value);
     return {
@@ -231,7 +248,7 @@ export async function getShipDynamicsStorageStats(
       logicalBytes: asNonNegativeNumber(row.logicalBytes),
       current: row.current === true,
     } satisfies StorageRevisionRow;
-  }).filter(row => row.revision > 0).sort((left, right) => right.revision - left.revision);
+  }).filter(row => row.revision > 0 || (includeInitial && row.revision === 0)).sort((left, right) => right.revision - left.revision);
 
   const collections = asArray(response.collections).map(value => {
     const row = asObject(value);
@@ -273,6 +290,84 @@ export async function getShipDynamicsStorageStats(
     items,
     logicalMetric: 'current_content_and_revision_history',
   };
+}
+
+const sections = ['overview', 'items', 'history'] as const;
+const isSize = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
+
+// A partial/invalid history must never become the expected revision set for a prune.
+function validPart(part: StorageSection, response: Record<string, unknown>) {
+  if (response.section !== part || !isSize(response.currentRevision) || !asText(response.generatedAt)) return false;
+  if (part === 'overview') return ['databaseTotalBytes','appDatabasePhysicalBytes','storageObjectBytes','storageObjectCount']
+    .every(key => isSize(response[key])) && response.staticSiteInSupabase === false && !!asText(response.staticSiteHost);
+  if (part === 'items') return isSize(response.currentStateBytes)
+    && Array.isArray(response.items) && response.items.every(item => item && asText(item.id) && asText(item.collectionKey) && isSize(item.logicalBytes))
+    && Array.isArray(response.collections) && response.collections.every(row => row && asText(row.key) && asText(row.label) && isSize(row.itemCount) && isSize(row.logicalBytes));
+  const rows = response.revisions;
+  return Array.isArray(rows) && rows.length === response.revisionHistoryCount && isSize(response.revisionHistoryBytes)
+    && rows.every(row => row && isSize(row.revision) && isSize(row.logicalBytes)
+      && row.current === (row.revision === response.currentRevision))
+    && rows.some(row => row.current) && new Set(rows.map(row => row.revision)).size === rows.length
+    && rows.reduce((sum, row) => sum + row.logicalBytes, 0) === response.revisionHistoryBytes;
+}
+
+async function statsAuthority(config: ResolvedSupabaseConfig, expected?: BrowserAuthority) {
+  const signal = AbortSignal.timeout(RPC_TIMEOUT_MS);
+  const binding = await readBrowserAuthority(config, signal).catch(() => {
+    throw new DataManagementRpcError('STATS_AUTHORITY', '無法核對雲端資料來源，請稍後刷新空間。');
+  });
+  if (!binding.admitted || (expected && !sameAuthority(binding, expected))) {
+    throw new DataManagementRpcError('SOURCE_CHANGED', '資料來源已變更或暫停，請稍後刷新空間。', true);
+  }
+  return binding;
+}
+
+// All parts belong to one refresh and one source/epoch. A slow history query
+// cannot delay publishing a verified overview. Never fall back across stores.
+export async function loadStorageSections(
+  actorUserId: string, config: ResolvedSupabaseConfig | null,
+  publish: (data: StorageSections, issues: StorageIssues) => void,
+  current: () => boolean,
+) {
+  const raw = currentConfig(config);
+  const binding = await statsAuthority(raw);
+  if (!current()) return;
+  const resolved = authorityConfig(raw, binding);
+  const args = { p_workspace_key: resolved.workspaceKey, p_actor_user_id: actorUserId };
+  if (binding.source === 'legacy') {
+    const response = await runRpc('get_ship_dynamics_storage_stats', args, resolved);
+    await statsAuthority(raw, binding);
+    const all = normalizeStats(response, binding);
+    if (current()) publish({ overview: all, items: all, history: all }, {});
+    return;
+  }
+
+  const data: StorageSections = {}, issues: StorageIssues = {};
+  let closed = false;
+  try {
+    await Promise.all(sections.map(async section => {
+      let response: Record<string, unknown> | undefined;
+      try {
+        response = await runRpc('get_ship_dynamics_record_storage_stats_part_v1', { ...args, p_section: section }, resolved);
+      } catch (error) {
+        // Role, configuration and API failures invalidate the entire request.
+        if (!(error instanceof DataManagementRpcError) || error.definitive
+          || !['57014','RPC_TIMEOUT','P0001'].includes(error.code)) throw error;
+        issues[section] = ['57014','RPC_TIMEOUT'].includes(error.code) ? '讀取逾時' : '讀取失敗';
+      }
+      if (closed || !current()) return;
+      await statsAuthority(raw, binding);
+      if (closed || !current()) return;
+      if (response) {
+        if (!validPart(section, response)) issues[section] = '統計不完整';
+        else data[section] = normalizeStats(response, binding, section === 'history');
+      }
+      publish({ ...data }, { ...issues });
+    }));
+  } finally {
+    // A sibling may finish after a fatal permission/source error.
+    closed = true;
+  }
 }
 
 export async function pruneShipDynamicsRevisionHistory(

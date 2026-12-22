@@ -8,12 +8,13 @@ import {
   dataManagementConfigIdentity,
   DataManagementRpcError,
   formatDataBytes,
-  getShipDynamicsStorageStats,
+  loadStorageSections,
   pruneShipDynamicsRevisionHistory,
   readPendingRevisionPrune,
   writePendingRevisionPrune,
   type PendingRevisionPrune,
-  type ShipDynamicsStorageStats,
+  type StorageSections,
+  type StorageIssues,
 } from './dataManagement';
 import { formatTaipeiDateTime } from './taipeiTime';
 import ItineraryReportDataView from './ItineraryReportDataView';
@@ -39,7 +40,9 @@ function cloudContextIdentity() {
 export default function DataManagementPanel({ currentUser }: Props) {
   const owner = currentUser.role === 'owner';
   const [view, setView] = useState<DataView>('overview');
-  const [stats, setStats] = useState<ShipDynamicsStorageStats | null>(null);
+  const [sections, setSections] = useState<StorageSections>({});
+  const [issues, setIssues] = useState<StorageIssues>({});
+  const [loadedFor, setLoadedFor] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [acting, setActing] = useState(false);
   const [errorText, setErrorText] = useState('');
@@ -52,6 +55,13 @@ export default function DataManagementPanel({ currentUser }: Props) {
   const requestId = useRef(0);
   const cloudIdentity = cloudContextIdentity();
   const identity = JSON.stringify([cloudIdentity, currentUser.id, currentUser.role]);
+  const { overview, items: usage, history: stats } = loadedFor === identity ? sections : {};
+  const displayed = view !== 'itinerary' && loadedFor === identity ? sections[view] : undefined;
+  const mixed = loadedFor === identity && new Set(Object.values(sections).map(part => part.currentRevision)).size > 1;
+  // The record schema permits r0, but prune requires a full set of positive revisions.
+  const hasInitial = stats?.revisions.some(row => row.revision === 0);
+  const complete = Boolean(overview && usage && stats && !mixed && !hasInitial);
+  const previewRequest = requestId.current;
   const context = useRef({ identity, generation: 0 });
   if (context.current.identity !== identity) context.current = { identity, generation: context.current.generation + 1 };
   useEffect(() => () => { context.current.generation += 1; }, [identity]);
@@ -66,27 +76,40 @@ export default function DataManagementPanel({ currentUser }: Props) {
     const isCurrent = capture();
     if (!isCurrent()) return;
     const activeRequest = ++requestId.current;
+    const valid = () => isCurrent() && activeRequest === requestId.current;
     setLoading(true);
     setErrorText('');
+    setSections({});
+    setIssues({});
     try {
       const config = getSupabaseConfig();
       if (config) setPending(readPendingRevisionPrune(config, currentUser.id));
-      const next = await getShipDynamicsStorageStats(currentUser.id, config);
-      if (!isCurrent() || activeRequest !== requestId.current) return;
-      setStats(next);
-      const available = new Set(next.revisions.filter(row => !row.current).map(row => row.revision));
-      setSelectedRevisions(previous => previous.filter(revision => available.has(revision)));
+      await loadStorageSections(currentUser.id, config, (parts, errors) => {
+        if (!valid()) return;
+        if (parts.overview || parts.items || parts.history) setLoadedFor(identity);
+        setSections(parts);
+        setIssues(errors);
+        if (parts.history) {
+          const available = new Set(parts.history.revisions.filter(row => !row.current).map(row => row.revision));
+          setSelectedRevisions(previous => previous.filter(revision => available.has(revision)));
+        } else if (errors.history) setSelectedRevisions([]);
+      }, valid);
     } catch (error) {
-      if (!isCurrent() || activeRequest !== requestId.current) return;
-      setErrorText(dataManagementErrorMessage(error));
+      if (!valid()) return;
+      setLoadedFor(null);
+      setSections({});
+      setIssues({});
+      setSelectedRevisions([]);
+      setErrorText(error instanceof DataManagementRpcError && error.code === 'RPC_TIMEOUT'
+        ? '空間統計讀取逾時，請稍後刷新空間。' : dataManagementErrorMessage(error));
     } finally {
-      if (isCurrent() && activeRequest === requestId.current) setLoading(false);
+      if (valid()) setLoading(false);
     }
-  }, [currentUser.id, capture]);
+  }, [currentUser.id, identity, capture]);
 
   useEffect(() => {
     setActing(false);
-    setStats(null);
+    setLoadedFor(null);
     setSelectedRevisions([]);
     setPending(null);
     setPruneProgress(null);
@@ -140,7 +163,7 @@ export default function DataManagementPanel({ currentUser }: Props) {
   const startPrune = async () => {
     const isCurrent = capture();
     if (!isCurrent()) return;
-    if (!owner || !stats || pending || acting) return;
+    if (!owner || !stats || !complete || loading || pending || acting || previewRequest !== requestId.current) return;
     const chosen = Array.from(new Set(selectedRevisions)).sort((left, right) => left - right);
     if (!chosen.length) {
       setErrorText('請先人工勾選要刪除的歷史版本。');
@@ -236,15 +259,15 @@ export default function DataManagementPanel({ currentUser }: Props) {
     .reduce((sum, row) => sum + row.logicalBytes, 0) || 0, [stats, selectedRevisions]);
   const filteredItems = useMemo(() => {
     const query = itemQuery.trim().toLocaleLowerCase('zh-TW');
-    return (stats?.items || [])
+    return (usage?.items || [])
       .filter(item => itemCollection === 'all' || item.collectionKey === itemCollection)
       .filter(item => !query || `${item.label} ${item.id} ${item.collectionLabel}`.toLocaleLowerCase('zh-TW').includes(query))
       .sort((left, right) => right.logicalBytes - left.logicalBytes || left.label.localeCompare(right.label, 'zh-TW'));
-  }, [stats, itemCollection, itemQuery]);
+  }, [usage, itemCollection, itemQuery]);
 
   const nav = [
-    { id: 'overview' as const, icon: '▦', label: '空間總覽', meta: stats ? formatDataBytes(stats.databaseTotalBytes) : '—' },
-    { id: 'items' as const, icon: '≡', label: '單項資料用量', meta: stats ? `${stats.items.length} 項` : '—' },
+    { id: 'overview' as const, icon: '▦', label: '空間總覽', meta: overview ? formatDataBytes(overview.databaseTotalBytes) : '—' },
+    { id: 'items' as const, icon: '≡', label: '單項資料用量', meta: usage ? `${usage.items.length} 項` : '—' },
     { id: 'history' as const, icon: '↺', label: '歷史版本清理', meta: stats ? `${stats.revisionHistoryCount} 份` : '—' },
     { id: 'itinerary' as const, icon: '▤', label: 'Itinerary 日快照', meta: '每日' },
   ];
@@ -258,25 +281,36 @@ export default function DataManagementPanel({ currentUser }: Props) {
 
     <div className="management-detail data-management-detail">
       <div className="management-editor data-management-editor">
-        {view !== 'itinerary' && <div className="management-editor-heading"><div><h2>{view === 'overview' ? 'Supabase 空間使用' : view === 'items' ? '單項資料用量' : '歷史版本選擇性清理'}</h2><p>{view === 'overview' ? '資料庫物理量、目前內容、revision history 與 Storage 分開顯示。' : view === 'items' ? '逐分類及逐筆計算目前 payload 的 JSONB 邏輯量；不等於物理磁碟分攤。' : '由 Owner 人工勾選舊 revision；目前正式 revision 永久保護。'}</p></div>{stats?.generatedAt && <small className="data-management-updated">更新：{formatTaipeiDateTime(stats.generatedAt)}</small>}</div>}
+        {view !== 'itinerary' && <div className="management-editor-heading"><div><h2>{view === 'overview' ? 'Supabase 空間使用' : view === 'items' ? '單項資料用量' : '歷史版本選擇性清理'}</h2><p>{view === 'overview' ? '資料庫物理量、目前內容、revision history 與 Storage 分開顯示。' : view === 'items' ? '逐分類及逐筆計算目前 payload 的 JSONB 邏輯量；不等於物理磁碟分攤。' : '由 Owner 人工勾選舊 revision；目前正式 revision 永久保護。'}</p></div>{displayed?.generatedAt && <small className="data-management-updated">更新：{formatTaipeiDateTime(displayed.generatedAt)}</small>}</div>}
 
         {errorText && <div className="data-management-message error" role="alert">{errorText}</div>}
         {notice && <div className="data-management-message success" role="status">{notice}</div>}
-        {pending && view === 'history' && <div className="data-management-pending" role="alert"><div><b>上次刪除結果尚未確認</b><span>操作 {pending.operationId.slice(0, 8)}｜預定刪除 {pending.deleteRevisions.length} 份。系統不會另建刪除操作；請用相同 operation 對帳。</span></div><button className="btn danger" disabled={acting} onClick={() => void performPrune(pending, true)}>{acting ? '對帳中…' : '對帳上次操作'}</button></div>}
+        {pending && view === 'history' && <div className="data-management-pending" role="alert"><div><b>上次刪除結果尚未確認</b><span>操作 {pending.operationId.slice(0, 8)}｜預定刪除 {pending.deleteRevisions.length} 份。系統不會另建刪除操作；請用相同 operation 對帳。</span></div><button className="btn danger" disabled={acting || loading} onClick={() => void performPrune(pending, true)}>{acting ? '對帳中…' : '對帳上次操作'}</button></div>}
 
-        {!stats && !loading && !errorText && <div className="management-empty"><b>尚無空間資料</b><span>按「刷新空間」讀取 Supabase。</span></div>}
-        {!stats && loading && <div className="management-empty"><b>正在讀取 Supabase</b><span>只讀取用量與 revision metadata，不下載歷史 payload。</span></div>}
+        {view !== 'itinerary' && nav.map(item => {
+          if (item.id === 'itinerary' || (view === 'items' && view !== item.id)) return null;
+          const issue = issues[item.id];
+          return issue && <div key={item.id} className="data-management-message error" role="alert">{item.id === 'history' ? '歷史版本' : item.label}{issue}，請稍後刷新空間。</div>;
+        })}
+        {mixed && view !== 'itinerary' && <div className="data-management-message error" role="alert">讀取期間資料已更新，各項版本不同，請刷新空間後再清理。</div>}
+        {hasInitial && view === 'history' && <div className="data-management-message">歷史包含初始版本 r0，僅供查閱，不可清理。</div>}
+        {view !== 'itinerary' && !displayed && !issues[view] && !errorText && <div className="management-empty">
+          {loading ? <><b>正在讀取 Supabase</b><span>只讀取用量與 revision metadata，不下載歷史 payload。</span></> : <><b>尚無空間資料</b><span>按「刷新空間」讀取 Supabase。</span></>}
+        </div>}
 
-        {stats && view === 'overview' && <Overview stats={stats}/>}
-        {stats && view === 'items' && <ItemsView stats={stats} items={filteredItems} query={itemQuery} setQuery={setItemQuery} collection={itemCollection} setCollection={setItemCollection}/>}
-        {stats && view === 'history' && <HistoryView stats={stats} owner={owner} pending={Boolean(pending)} acting={acting} pruneProgress={pruneProgress} selected={selectedRevisions} setSelected={setSelectedRevisions} selectedBytes={selectedBytes} onDelete={startPrune}/>}
-        {stats && view === 'itinerary' && <ItineraryReportDataView currentUser={currentUser}/>}
+        {overview && view === 'overview' && <Overview stats={overview} usage={usage} history={stats}/>}
+        {usage && view === 'items' && <ItemsView stats={usage} items={filteredItems} query={itemQuery} setQuery={setItemQuery} collection={itemCollection} setCollection={setItemCollection}/>}
+        {stats && view === 'history' && <HistoryView stats={stats} owner={owner} pending={Boolean(pending) || loading || !complete} acting={acting} pruneProgress={pruneProgress} selected={selectedRevisions} setSelected={setSelectedRevisions} selectedBytes={selectedBytes} onDelete={startPrune}/>}
+        {loadedFor === identity && view === 'itinerary' && <ItineraryReportDataView currentUser={currentUser}/>}
       </div>
     </div>
   </>;
 }
 
-function Overview({ stats }: { stats: ShipDynamicsStorageStats }) {
+function Overview({ stats, usage, history }: {
+  stats: NonNullable<StorageSections['overview']>; usage: StorageSections['items']; history: StorageSections['history'];
+}) {
+  const versions = history?.currentRevision === stats.currentRevision ? history : undefined;
   return <>
     <div className="data-management-metrics">
       <article className="database"><small>Supabase 資料庫總用量</small><b>{formatDataBytes(stats.databaseTotalBytes)}</b><span>整個 Project database；含本系統、其他表及索引。</span></article>
@@ -284,12 +318,12 @@ function Overview({ stats }: { stats: ShipDynamicsStorageStats }) {
       <article className="storage"><small>Supabase Storage 檔案</small><b>{formatDataBytes(stats.storageObjectBytes)}</b><span>{stats.storageObjectCount} 個物件；整個 Project Bucket 合計。</span></article>
       <article className="static"><small>網站程式檔</small><b>{stats.staticSiteHost}</b><span>HTML／JS／CSS 不佔 Supabase Storage。</span></article>
     </div>
-    <section className="management-editor-section"><h3>目前內容與歷史邏輯量</h3><div className="management-editor-section-body"><div className="data-management-secondary-metrics"><span><small>目前雲端主資料</small><b>{formatDataBytes(stats.currentStateBytes)}</b></span><span><small>歷史版本合計</small><b>{formatDataBytes(stats.revisionHistoryBytes)}</b></span><span><small>歷史版本數</small><b>{stats.revisionHistoryCount}</b></span><span><small>目前 Revision</small><b>r{stats.currentRevision}</b></span></div></div></section>
+    <section className="management-editor-section"><h3>目前內容與歷史邏輯量</h3><div className="management-editor-section-body"><div className="data-management-secondary-metrics"><span><small>目前雲端主資料</small><b>{usage?.currentRevision === stats.currentRevision ? formatDataBytes(usage.currentStateBytes) : '—'}</b></span><span><small>歷史版本合計</small><b>{versions ? formatDataBytes(versions.revisionHistoryBytes) : '—'}</b></span><span><small>歷史版本數</small><b>{versions?.revisionHistoryCount ?? '—'}</b></span><span><small>目前 Revision</small><b>r{stats.currentRevision}</b></span></div></div></section>
     <div className="data-management-warning"><b>計量說明</b><p>資料庫總用量與本系統資料表用量是物理配置量，後者已包含在前者內，不能相加。單項／目前內容／歷史版本使用 <code>pg_column_size</code> 邏輯量；刪除後邏輯量會下降，但 MVCC、索引與 TOAST 頁面可能保留，因此物理量不一定立即縮小。</p></div>
   </>;
 }
 
-function ItemsView({ stats, items, query, setQuery, collection, setCollection }: { stats:ShipDynamicsStorageStats; items:ShipDynamicsStorageStats['items']; query:string; setQuery:(value:string)=>void; collection:string; setCollection:(value:string)=>void }) {
+function ItemsView({ stats, items, query, setQuery, collection, setCollection }: { stats:NonNullable<StorageSections['items']>; items:NonNullable<StorageSections['items']>['items']; query:string; setQuery:(value:string)=>void; collection:string; setCollection:(value:string)=>void }) {
   return <>
     <section className="management-editor-section"><h3>目前資料分類</h3><div className="management-editor-section-body"><div className="data-management-table-wrap"><table className="data-management-table"><thead><tr><th>資料分類</th><th>筆數</th><th>目前邏輯量</th><th>平均／筆</th></tr></thead><tbody>{stats.collections.map(row => <tr key={row.key}><td><b>{row.label}</b><small>{row.key}</small></td><td>{row.itemCount}</td><td>{formatDataBytes(row.logicalBytes)}</td><td>{row.itemCount ? formatDataBytes(row.logicalBytes / row.itemCount) : '—'}</td></tr>)}</tbody></table></div></div></section>
     <section className="management-editor-section"><h3>逐筆邏輯量</h3><div className="management-editor-section-body"><div className="data-management-filters"><input value={query} onChange={event => setQuery(event.target.value)} placeholder="搜尋名稱或系統 ID…"/><select value={collection} onChange={event => setCollection(event.target.value)}><option value="all">全部分類</option>{stats.collections.filter(row => row.key !== 'settings').map(row => <option key={row.key} value={row.key}>{row.label}</option>)}</select><span>顯示 {items.length} 項</span></div><div className="data-management-table-wrap items"><table className="data-management-table"><thead><tr><th>分類</th><th>單項資料</th><th>系統 ID</th><th>邏輯量</th></tr></thead><tbody>{items.map(item => <tr key={`${item.collectionKey}:${item.id}`}><td>{item.collectionLabel}</td><td title={item.label}><b>{item.label}</b></td><td><code>{item.id}</code></td><td>{formatDataBytes(item.logicalBytes)}</td></tr>)}{!items.length && <tr><td colSpan={4} className="data-management-empty-row">沒有符合條件的資料。</td></tr>}</tbody></table></div></div></section>
@@ -297,7 +331,7 @@ function ItemsView({ stats, items, query, setQuery, collection, setCollection }:
   </>;
 }
 
-function HistoryView({ stats, owner, pending, acting, pruneProgress, selected, setSelected, selectedBytes, onDelete }: { stats:ShipDynamicsStorageStats; owner:boolean; pending:boolean; acting:boolean; pruneProgress:{completed:number;total:number}|null; selected:number[]; setSelected:React.Dispatch<React.SetStateAction<number[]>>; selectedBytes:number; onDelete:()=>Promise<void> }) {
+function HistoryView({ stats, owner, pending, acting, pruneProgress, selected, setSelected, selectedBytes, onDelete }: { stats:NonNullable<StorageSections['history']>; owner:boolean; pending:boolean; acting:boolean; pruneProgress:{completed:number;total:number}|null; selected:number[]; setSelected:React.Dispatch<React.SetStateAction<number[]>>; selectedBytes:number; onDelete:()=>Promise<void> }) {
   const pageCount = Math.max(1, Math.ceil(stats.revisions.length / HISTORY_PAGE_SIZE));
   const [page, setPage] = useState(1);
   useEffect(() => setPage(previous => Math.min(previous, pageCount)), [pageCount]);
