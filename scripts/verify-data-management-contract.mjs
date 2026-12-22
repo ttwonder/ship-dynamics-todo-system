@@ -36,7 +36,10 @@ assert.match(panel, /勾選當頁全部/, 'Owner must have a select-all-current-
 assert.match(panel, /取消當頁全部/, 'the page action must toggle only the current page selection');
 assert.match(panel, /pageRows\.filter\(row => !row\.current\)/, 'page selection must exclude the protected current revision');
 assert.match(panel, /const MAX_REVISION_PRUNE_BATCH = 100/, 'client must cap one destructive operation at one page');
-assert.match(panel, /chosen\.slice\(index, index \+ MAX_REVISION_PRUNE_BATCH\)/, 'cross-page selection must be split into bounded server operations');
+assert.match(panel, /const batchSize = expiredOnly \? 25 : MAX_REVISION_PRUNE_BATCH;/, 'manual = one page; quick cleanup = at most 25');
+assert.match(panel, /index \+= batchSize/, 'advance only by the matching bounded batch');
+assert.match(panel, /chosen\.slice\(index, index \+ batchSize\)/, 'cross-page selection must be split into bounded server operations');
+assert.match(panel, /owner && stats\.sourceAuthority\?\.source === 'records-v1' && <button[^>]+data-retention-preview/, 'no quick action outside record Owner');
 assert.match(panel, /可跨頁累積/, 'current-page selection must accumulate across pages');
 assert.match(panel, /setPruneProgress\(\{ completed, total: chosen\.length \}\)/, 'multi-batch cleanup must publish progress');
 assert.match(client, /BATCH_LIMIT_EXCEEDED/, 'server batch-limit rejection must have a localized client message');

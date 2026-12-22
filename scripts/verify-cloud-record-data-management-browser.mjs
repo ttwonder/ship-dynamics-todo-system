@@ -10,7 +10,7 @@ const output=fs.mkdtempSync(path.join(process.env.QA_EVIDENCE_ROOT||os.tmpdir(),
 const profile=path.join(output,'chrome-profile');
 let qa,browser,ws,failure=null,sessionId;
 const pending=new Map(),evidence={label:'真實 UI＋測試資料；本機 PGlite，非 hosted Supabase',scenarios:[],errors:[],blockedExternal:[],metrics:[]};
-let id=0;
+let id=0, cancelFirstPreview=true;
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const until=async(test,label,timeout=25_000)=>{const end=Date.now()+timeout;while(Date.now()<end){if(await test())return;await wait(100);}throw new Error(`QA timeout: ${label}`);};
 const call=(method,params={},session=sessionId)=>new Promise((resolve,reject)=>{
@@ -49,9 +49,11 @@ try{
   if(message.method==='Runtime.exceptionThrown')evidence.errors.push(message.params.exceptionDetails.exception?.description||message.params.exceptionDetails.text);
   if(message.method==='Page.javascriptDialogOpening'){
    (evidence.dialogs??=[]).push({type:message.params.type,message:message.params.message});
-   const expected=message.params.type==='confirm'&&(/^確定刪除 1 份 Ship Dynamics 歷史版本？/.test(message.params.message)||['同步最新會保留本機修改並嘗試與雲端安全合併；只有本機沒有修改時才直接採用雲端資料。確定繼續？','請盡量以船端修改為主，確定要修改嗎？'].includes(message.params.message));
+   const smart=message.params.type==='confirm'&&message.params.message.startsWith('確定刪除 2 份 Ship Dynamics 歷史版本？')&&message.params.message.includes('r2、r4')&&message.params.message.includes('72 小時');
+   const expected=smart||message.params.type==='confirm'&&(/^確定刪除 1 份 Ship Dynamics 歷史版本？/.test(message.params.message)||['同步最新會保留本機修改並嘗試與雲端安全合併；只有本機沒有修改時才直接採用雲端資料。確定繼續？','請盡量以船端修改為主，確定要修改嗎？'].includes(message.params.message));
    if(!expected)evidence.errors.push('Unexpected QA dialog: '+message.params.message);
-   void call('Page.handleJavaScriptDialog',{accept:expected},message.sessionId).catch(error=>evidence.errors.push(error.message));
+   const accept=expected&&!(smart&&cancelFirstPreview);if(smart)cancelFirstPreview=false;
+   void call('Page.handleJavaScriptDialog',{accept},message.sessionId).catch(error=>evidence.errors.push(error.message));
   }
   if(message.method==='Network.requestWillBeSent'){const url=message.params.request.url;if(/^https?:/.test(url)&&!url.startsWith(qa.origin+'/'))evidence.blockedExternal.push(new URL(url).origin);}
  });
@@ -124,6 +126,30 @@ try{
  }
  fs.writeFileSync(path.join(output,'original-panel-history.png'),Buffer.from((await call('Page.captureScreenshot',{format:'png'})).data,'base64'));
  evidence.scenarios.push('ALL retained history/current/formal Itinerary/legacy/read-bases/body tables unchanged after each prune');
+ // Exercise the real Owner action after the original manual flow; fixtures are private SQL only.
+ await qa.db.exec(`update ship_dynamics_record_versions set updated_at=now()-interval '96 hours'
+   where workspace_key='isolated-record-ui-qa' and revision in (2,4,5)`);
+ await click('↻ 刷新空間');await ready();
+ const smart='清理逾 72 小時（2）';
+ assert.ok((await text()).includes(smart),'Owner must see the two expired restore points, not the boundary');
+ const writes=()=>qa.metrics.filter(m=>m.rpc.startsWith('prune_')).length;
+ const start=writes();
+ for(const width of [390,1440]){
+   await call('Emulation.setDeviceMetricsOverride',{width,height:950,deviceScaleFactor:1,mobile:false});
+   await wait(180);
+   const fits=await evaluate(`(()=>{const n=document.querySelector('[data-retention-preview]');n.scrollIntoView({block:'center'});
+     const r=n.getBoundingClientRect();return r.width>0&&r.left>=0&&r.right<=innerWidth+1&&document.documentElement.scrollWidth<=innerWidth+1})()`);
+   fs.writeFileSync(path.join(output,`retention-${width}.png`),Buffer.from((await call('Page.captureScreenshot',{format:'png'})).data,'base64'));
+   assert.ok(fits,'Owner action fits '+width);
+ }
+ await click(smart);await until(()=>!cancelFirstPreview,'cancel first preview');await ready();
+ assert.equal(writes(),start);assert.equal((await history(2)).status,'snapshot');
+ await click(smart);await until(async()=> (await text()).includes('歷史版本已刪除：2 份'),'confirmed expired cleanup');await ready();
+ assert.equal(writes(),start+1);
+ for(const rev of [2,4])assert.equal((await history(rev)).status,'missing');
+ for(const rev of [5,6,7])assert.equal((await history(rev)).status,'snapshot');
+ assert.deepEqual(await frozen(),before);assert.deepEqual(await qa.read(),appBefore);assert.deepEqual(await qa.itinerarySnapshot(),formalBefore);
+ evidence.scenarios.push('72h Owner cancel + exact confirm, boundary and current preserved, desktop and phone');
  }
  await call('Page.navigate',{url:qa.origin+'/__qa/blank'});await until(()=>evaluate("location.pathname==='/__qa/blank'&&document.readyState==='complete'"),'component probe blank');
  await evaluate("import('/@react-refresh').then(({default:r})=>{r.injectIntoGlobalHook(window);window.$RefreshReg$=()=>{};window.$RefreshSig$=()=>t=>t;window.__vite_plugin_react_preamble_installed__=true;})");

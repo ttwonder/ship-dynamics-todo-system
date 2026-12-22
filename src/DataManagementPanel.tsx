@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { UserAccount } from './types';
 import { getSupabaseConfig } from './cloud';
+import { expiredRestorePoints } from './recordRetention';
 import {
   clearPendingRevisionPrune,
   preparePendingRevisionPrune,
@@ -160,11 +161,13 @@ export default function DataManagementPanel({ currentUser }: Props) {
     }
   };
 
-  const startPrune = async () => {
+  const expired = useMemo(() => owner && stats && complete ? expiredRestorePoints(stats) : [], [owner, stats, complete]);
+  const startPrune = async (expiredOnly = false) => {
     const isCurrent = capture();
     if (!isCurrent()) return;
     if (!owner || !stats || !complete || loading || pending || acting || previewRequest !== requestId.current) return;
-    const chosen = Array.from(new Set(selectedRevisions)).sort((left, right) => left - right);
+    if (expiredOnly && (selectedRevisions.length || !expired.length)) return;
+    const chosen = Array.from(new Set(expiredOnly ? expired : selectedRevisions)).sort((left, right) => left - right);
     if (!chosen.length) {
       setErrorText('請先人工勾選要刪除的歷史版本。');
       return;
@@ -175,12 +178,15 @@ export default function DataManagementPanel({ currentUser }: Props) {
     }
     const selectedRows = stats.revisions.filter(row => chosen.includes(row.revision));
     const selectedBytes = selectedRows.reduce((sum, row) => sum + row.logicalBytes, 0);
-    const batchCount = Math.ceil(chosen.length / MAX_REVISION_PRUNE_BATCH);
+    const batchSize = expiredOnly ? 25 : MAX_REVISION_PRUNE_BATCH;
+    const batchCount = Math.ceil(chosen.length / batchSize);
     const confirmed = window.confirm([
       `確定刪除 ${chosen.length} 份 Ship Dynamics 歷史版本？`,
+      ...(expiredOnly ? ['只清理已逾 72 小時的還原點；保留目前版、近 72 小時及交界版本。',
+        `範圍：r${chosen[0]} 至 r${chosen[chosen.length - 1]} 之間仍存在的版本。`] : []),
       `版本：${revisionListLabel(chosen)}`,
       `所選邏輯量（非可釋放空間）：${formatDataBytes(selectedBytes)}`,
-      `系統會自動分成 ${batchCount} 批，每批最多 ${MAX_REVISION_PRUNE_BATCH} 份。`,
+      `系統會自動分成 ${batchCount} 批，每批最多 ${batchSize} 份。`,
       '',
       `目前正式 Revision r${stats.currentRevision}、待辦、船舶、會議、內控、操作紀錄與其他正常資料都不會刪除。`,
       '刪除後無法復原該版；不影響報告中心已保存的早會快照。物理總量不一定縮小。',
@@ -199,9 +205,9 @@ export default function DataManagementPanel({ currentUser }: Props) {
     setNotice('');
     setPruneProgress({ completed: 0, total: chosen.length });
     try {
-      for (let index = 0; index < chosen.length; index += MAX_REVISION_PRUNE_BATCH) {
+      for (let index = 0; index < chosen.length; index += batchSize) {
         if (!isCurrent()) return;
-        const batch = chosen.slice(index, index + MAX_REVISION_PRUNE_BATCH);
+        const batch = chosen.slice(index, index + batchSize);
         const envelope = await preparePendingRevisionPrune({
           operationId: crypto.randomUUID(),
           actorUserId: currentUser.id,
@@ -300,7 +306,7 @@ export default function DataManagementPanel({ currentUser }: Props) {
 
         {overview && view === 'overview' && <Overview stats={overview} usage={usage} history={stats}/>}
         {usage && view === 'items' && <ItemsView stats={usage} items={filteredItems} query={itemQuery} setQuery={setItemQuery} collection={itemCollection} setCollection={setItemCollection}/>}
-        {stats && view === 'history' && <HistoryView stats={stats} owner={owner} pending={Boolean(pending) || loading || !complete} acting={acting} pruneProgress={pruneProgress} selected={selectedRevisions} setSelected={setSelectedRevisions} selectedBytes={selectedBytes} onDelete={startPrune}/>}
+        {stats && view === 'history' && <HistoryView stats={stats} owner={owner} pending={Boolean(pending) || loading || !complete} acting={acting} pruneProgress={pruneProgress} selected={selectedRevisions} setSelected={setSelectedRevisions} selectedBytes={selectedBytes} expiredCount={expired.length} onDelete={startPrune}/>}
         {loadedFor === identity && view === 'itinerary' && <ItineraryReportDataView currentUser={currentUser}/>}
       </div>
     </div>
@@ -346,7 +352,7 @@ function ItemsView({ stats, items, query, setQuery, collection, setCollection }:
   </>;
 }
 
-function HistoryView({ stats, owner, pending, acting, pruneProgress, selected, setSelected, selectedBytes, onDelete }: { stats:NonNullable<StorageSections['history']>; owner:boolean; pending:boolean; acting:boolean; pruneProgress:{completed:number;total:number}|null; selected:number[]; setSelected:React.Dispatch<React.SetStateAction<number[]>>; selectedBytes:number; onDelete:()=>Promise<void> }) {
+function HistoryView({ stats, owner, pending, acting, pruneProgress, selected, setSelected, selectedBytes, expiredCount, onDelete }: { stats:NonNullable<StorageSections['history']>; owner:boolean; pending:boolean; acting:boolean; pruneProgress:{completed:number;total:number}|null; selected:number[]; setSelected:React.Dispatch<React.SetStateAction<number[]>>; selectedBytes:number; expiredCount:number; onDelete:(expiredOnly?:boolean)=>Promise<void> }) {
   const pageCount = Math.max(1, Math.ceil(stats.revisions.length / HISTORY_PAGE_SIZE));
   const [page, setPage] = useState(1);
   useEffect(() => setPage(previous => Math.min(previous, pageCount)), [pageCount]);
@@ -369,8 +375,8 @@ function HistoryView({ stats, owner, pending, acting, pruneProgress, selected, s
   });
   return <>
     <div className="data-management-retention-head"><div><b>{owner ? `已人工選擇 ${selected.length} 份` : '管理員可查看；只有 Owner 可清理'}</b><span>{owner ? `所選邏輯量（非可釋放空間） ${formatDataBytes(selectedBytes)}｜可跨頁累積，刪除時每批最多 ${MAX_REVISION_PRUNE_BATCH} 份` : '正式資料與歷史版本均為唯讀'}</span></div>{owner && <><button className="btn small ghost data-management-page-select" title="可跨頁累積；再次點擊只取消目前頁" disabled={!selectablePageRevisions.length || acting || pending} onClick={togglePageSelection}>{pageFullySelected ? '取消當頁全部' : '勾選當頁全部'}</button><button className="btn small ghost" disabled={!selected.length || acting || pending} onClick={() => setSelected([])}>清除選擇</button><button className="btn danger" disabled={!selected.length || acting || pending} onClick={() => void onDelete()}>{acting ? (pruneProgress ? `刪除中 ${pruneProgress.completed}／${pruneProgress.total}` : '處理中…') : `刪除所選 ${selected.length} 份`}</button></>}</div>
-    <div className="data-management-history-pagination"><button className="btn small ghost" disabled={page <= 1} onClick={() => setPage(previous => Math.max(1, previous - 1))}>← 上一頁</button><label><span>第</span><select aria-label="歷史版本頁次" value={page} onChange={event => setPage(Number(event.target.value))}>{Array.from({ length: pageCount }, (_, index) => <option key={index + 1} value={index + 1}>{index + 1}</option>)}</select><span>／{pageCount} 頁</span></label><button className="btn small ghost" disabled={page >= pageCount} onClick={() => setPage(previous => Math.min(pageCount, previous + 1))}>下一頁 →</button><em>顯示 {stats.revisions.length ? pageStart + 1 : 0}–{Math.min(pageStart + pageRows.length, stats.revisions.length)}／共 {stats.revisions.length} 份</em></div>
+    <div className="data-management-history-pagination"><button className="btn small ghost" disabled={page <= 1} onClick={() => setPage(previous => Math.max(1, previous - 1))}>← 上一頁</button><label><span>第</span><select aria-label="歷史版本頁次" value={page} onChange={event => setPage(Number(event.target.value))}>{Array.from({ length: pageCount }, (_, index) => <option key={index + 1} value={index + 1}>{index + 1}</option>)}</select><span>／{pageCount} 頁</span></label><button className="btn small ghost" disabled={page >= pageCount} onClick={() => setPage(previous => Math.min(pageCount, previous + 1))}>下一頁 →</button>{owner && stats.sourceAuthority?.source === 'records-v1' && <button type="button" className="btn small ghost" data-retention-preview="true" title={selected.length ? '請先清除人工選擇' : '預覽後確認；保留近 72 小時、交界版本與目前版，不清理早會報告'} disabled={!expiredCount || acting || pending || Boolean(selected.length)} onClick={() => void onDelete(true)}>清理逾 72 小時（{expiredCount}）</button>}<em>顯示 {stats.revisions.length ? pageStart + 1 : 0}–{Math.min(pageStart + pageRows.length, stats.revisions.length)}／共 {stats.revisions.length} 份</em></div>
     <div className="data-management-table-wrap history"><table className="data-management-table"><thead><tr><th>選擇</th><th>Revision</th><th>保存時間</th><th>保存者</th><th>單份邏輯量</th><th>保護狀態</th></tr></thead><tbody>{pageRows.map(row => <tr key={row.revision} className={row.current ? 'current' : selected.includes(row.revision) ? 'selected' : ''}><td>{row.current ? <span className="data-management-lock">🔒</span> : <input type="checkbox" aria-label={`選擇刪除 revision ${row.revision}`} disabled={!owner || pending || acting} checked={selected.includes(row.revision)} onChange={() => toggle(row.revision)}/>}</td><td><b>r{row.revision}</b></td><td>{row.savedAt ? formatTaipeiDateTime(row.savedAt) : '未記錄'}</td><td>{row.savedBy || '未記錄'}</td><td>{formatDataBytes(row.logicalBytes)}</td><td>{row.current ? <strong>目前正式版本｜不可刪</strong> : '歷史快照'}</td></tr>)}</tbody></table></div>
-    <div className="data-management-warning danger"><b>刪除範圍</b><p>只會清理所勾選的歷史版本；不會改動目前版本、未勾選的歷史版本或正式業務資料。不會改動 Storage object、Lease 或一般操作紀錄。送出時會核對完整 revision 集合；預覽後若有新保存，整次 fail closed，不刪除任何版本。</p></div>
+    <div className="data-management-warning danger"><b>刪除範圍</b><p>人工勾選：只會清理所勾選的歷史版本；不會改動目前版本、未勾選的歷史版本或正式業務資料。{stats.sourceAuthority?.source === 'records-v1' && '快速清理：保留近 72 小時、交界版本和目前版。'}不會改動 Storage object、Lease 或一般操作紀錄。每批都會核對版本清單；若有新保存就停止，已完成的批次不會回復。</p></div>
   </>;
 }
