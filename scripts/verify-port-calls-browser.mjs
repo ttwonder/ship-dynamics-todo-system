@@ -5,6 +5,7 @@ import path from 'node:path';
 import {spawn,execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {createRecordStorageLocalQa} from './record-storage-local-qa.mjs';
+import {installVesselHistory} from './itinerary-vessel-history-fixture.mjs';
 import {rpc,installAndSeed,correction,installation,verification} from './port-call-fixture.mjs';
 import {fillNativeDate} from './browser-native-date-input.mjs';
 
@@ -14,7 +15,7 @@ fs.mkdirSync(evidenceRoot,{recursive:true});
 const output=fs.mkdtempSync(path.join(evidenceRoot,'port-history-'));
 const profile=path.join(output,'chrome-profile');
 const evidence={label:'真實 App UI＋測試資料＋本機 PGlite；非正式 Supabase',status:'RUNNING',cases:[],errors:[],externalRequests:[],geometry:[],head:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim()};
-const files=['src/App.tsx','src/Dashboard.tsx','src/itinerary/ItineraryDashboard.tsx',...fs.readdirSync('src/portCalls').map(f=>'src/portCalls/'+f),installation,verification];
+const files=['src/App.tsx','src/Dashboard.tsx','src/ReportDailyHistories.tsx','src/styles.css','src/itinerary/ItineraryDashboard.tsx',...fs.readdirSync('src/portCalls').map(f=>'src/portCalls/'+f),installation,verification];
 evidence.inputs=Object.fromEntries(files.map(p=>[p,createHash('sha256').update(fs.readFileSync(p)).digest('hex')]));
 const save=()=>fs.writeFileSync(path.join(output,'evidence.json'),JSON.stringify(evidence,null,2));
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
@@ -37,6 +38,7 @@ try{
  const {installMorningOracle,schedulerSql}=await import('./record-daily-morning-local-fixture.mjs');
  await installMorningOracle(qa.db);await qa.db.exec(fs.readFileSync(schedulerSql,'utf8'));
  for(const file of ['supabase/migrations/20260904161000_appdata_compact_ack_receipts.sql','supabase/migrations/20260817143000_data_management_storage.sql','supabase/migrations/20260818154500_data_management_prune_batch_limit.sql','supabase/normalized-legacy-cutover.sql','supabase/development/20260911_legacy_report_workspace_binding.sql','supabase/development/20260911_business_quiescence.sql','supabase/development/20260911_paused_record_legacy_transfer.sql','supabase/development/20260911_source_authority_publication.sql','supabase/development/20260912_browser_source_authority.sql'])await qa.db.exec(fs.readFileSync(file,'utf8'));
+ await installVesselHistory(qa.db);
  evidence.readback=await installAndSeed(qa);
  assert.equal((await fetch(qa.origin+'/__qa/health')).status,200);
  browser=spawn('C:/Program Files/Google/Chrome/Application/chrome.exe',['--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check','--disable-background-networking','--remote-debugging-port=0',`--explicitly-allowed-ports=${new URL(qa.origin).port}`,`--user-data-dir=${profile}`,'about:blank'],{stdio:'ignore'});
@@ -82,9 +84,23 @@ try{
    const size=await evaluate(`[${modal},${q('.pc-screen')},${q('.pc-shell')}].map(n=>[n.clientWidth,n.scrollWidth])`);
    evidence.geometry.push({width,size});assert.ok(size.every(([a,b])=>b<=a+1),JSON.stringify(size));
  };
+ const checkEntry=async(name,container,neighbor,width)=>{
+   await call('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false});
+   await evaluate(`${button('到港歷史')}.scrollIntoView({block:'center'})`);await screen('entry-'+name+'-'+width);
+   const entry=await evaluate(`(()=>{
+     const node=${button('到港歷史')},rect=node.getBoundingClientRect(),cs=getComputedStyle(node);
+     return {count:[...document.querySelectorAll('button')].filter(b=>b.innerText.trim()==='到港歷史').length,
+       inToolbar:node.parentElement.matches('${container}'),next:node.nextElementSibling?.innerText.trim(),
+       visible:rect.left>=0&&rect.right<=document.documentElement.clientWidth+1&&rect.height>0&&node.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2)),
+       color:cs.color,fill:cs.backgroundColor,icon:!!node.querySelector('svg[aria-hidden=true]')};
+   })()`);
+   evidence.geometry.push({name,width,entry});assert.equal(entry.count,1);assert.equal(entry.inToolbar,true);
+   assert.equal(entry.next,neighbor);assert.ok(entry.visible&&entry.icon);assert.equal(entry.color,'rgb(255, 255, 255)');
+   assert.notEqual(entry.fill,'rgb(255, 255, 255)');assert.notEqual(entry.fill,'rgba(0, 0, 0, 0)');
+ };
  await check('dashboard entry position, immediate and measured progress',async()=>{
    await click('顯示Itinerary');await until(()=>evaluate(`Boolean(${button('到港歷史')})`),'toolbar');
-   assert.equal(await evaluate(`${button('到港歷史')}.nextElementSibling.innerText.trim()`),'打開船端網頁');
+   for(const width of [390,1440])await checkEntry('dashboard','.itinerary-toolbar-actions','打開船端網頁',width);
    assert.equal(count(),0);holdPredicate=b=>!b.p_ranges;await click('到港歷史');await until(()=>held,'manifest held');
    assert.equal(await evaluate(q('progress')+`.hasAttribute('value')`),false);assert.match(await txt(),/核對雲端/);
    holdPredicate=b=>b.p_ranges?.some(r=>r.lo>0);await release();await until(()=>held,'second page held');
@@ -123,10 +139,14 @@ try{
  });
  await check('reports entry and separate vessel snapshot preserved',async()=>{
    await click('報告中心');await until(()=>evaluate(`Boolean(${button('單船歷程')})`),'other history');
+   await checkEntry('fleet','.itinerary-history-actions','單船歷程',1280);
+   await click('單船歷程');await until(()=>evaluate(`Boolean(${button('返回全船記錄')})`),'single history');
+   for(const width of [390,1440])await checkEntry('single','.itinerary-history-actions','返回全船記錄',width);
    await click('到港歷史');await ready(2);assert.match(await txt(),/Revised 140 MT/);await screen('reports-list');
    const old=count();await until(()=>count()>old,'automatic visible refresh',38000);await ready(2);assert.equal(count(),old+1);
    assert.match(await txt(),/無新增版本/);await click('關閉',modal);
    await until(()=>evaluate('!'+modal),'close');
+   await click('返回全船記錄');await click('到港歷史');await ready(2);await click('關閉',modal);
  });
  await check('read-only-ledgers-existing-documents-and-snapshot-save-untouched',async()=>{
   assert.deepEqual(await qa.itinerarySnapshot(),before);assert.deepEqual(await qa.read(),recordsBefore);

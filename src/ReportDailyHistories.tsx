@@ -86,7 +86,7 @@ export function MorningDailyHistoryPanel({ reports, onOpen }: { reports:AgendaRe
   </div>;
 }
 
-export function ItineraryDailyHistoryPanel({ pageData, loading, errorText, openingReportId, onRefresh, onPage, onLocate, onOpen, onShowVessel }: {
+export function ItineraryDailyHistoryPanel({ pageData, loading, errorText, openingReportId, onRefresh, onPage, onLocate, onOpen, onShowVessel, portHistory }: {
   pageData:ItineraryDailyReportPage;
   loading:boolean;
   errorText:string;
@@ -96,6 +96,7 @@ export function ItineraryDailyHistoryPanel({ pageData, loading, errorText, openi
   onLocate:(date:string)=>Promise<boolean | null>;
   onOpen:(report:ItineraryDailyReportSummary)=>void;
   onShowVessel?:()=>void;
+  portHistory?:React.ReactNode;
 }) {
   const dateGroups = pageData.items.reduce<Array<{ businessDate:string; reports:ItineraryDailyReportSummary[] }>>((groups, report) => {
     const current = groups[groups.length - 1];
@@ -104,7 +105,7 @@ export function ItineraryDailyHistoryPanel({ pageData, loading, errorText, openi
     return groups;
   }, []);
   return <div className="panel daily-report-history-panel itinerary-daily-history-panel">
-    <div className="daily-report-history-heading"><div><h2>每日 Itinerary 記錄</h2><small>09:00 自動快照＋手動快照｜每頁最多 30 天</small></div><div className="itinerary-history-actions">{onShowVessel && <button className="btn small primary" onClick={onShowVessel}>單船歷程</button>}<button className="btn small ghost" disabled={loading} onClick={onRefresh}>{loading ? '讀取中…' : '↻ 刷新'}</button></div></div>
+    <div className="daily-report-history-heading"><div><h2>每日 Itinerary 記錄</h2><small>09:00 自動快照＋手動快照｜每頁最多 30 天</small></div><div className="itinerary-history-actions">{portHistory}{onShowVessel && <button className="btn small primary" onClick={onShowVessel}>單船歷程</button>}<button className="btn small ghost" disabled={loading} onClick={onRefresh}>{loading ? '讀取中…' : '↻ 刷新'}</button></div></div>
     <RemoteDateLocator label="每日 Itinerary 記錄日期" loading={loading} onLocate={onLocate}/>
     {errorText && <div className="daily-report-history-error" role="alert">{errorText}</div>}
     {dateGroups.length ? <div className="daily-report-history-list itinerary-report-date-groups">{dateGroups.map(group => <section className="itinerary-report-date-group" key={group.businessDate}>
@@ -125,8 +126,9 @@ export function ItineraryVesselHistoryOverview({ rows }: { rows:ItineraryHistory
   </dl>;
 }
 
-export function ItineraryVesselHistoryPanel({ actorUserId, refreshToken = 0, onBack, vesselNames = [] }: {
+export function ItineraryVesselHistoryPanel({ actorUserId, refreshToken = 0, onBack, vesselNames = [], portHistory }: {
   actorUserId:string; refreshToken?:number; onBack:()=>void; vesselNames?:readonly VesselNameSource[];
+  portHistory?:React.ReactNode;
 }) {
   const { identity, capture } = useItineraryDailyReportContext(actorUserId);
   const [vessels, setVessels] = useState<ItineraryHistoryVessel[]>([]);
@@ -191,7 +193,7 @@ export function ItineraryVesselHistoryPanel({ actorUserId, refreshToken = 0, onB
   }, []);
   return <>
     <div className="panel daily-report-history-panel itinerary-daily-history-panel itinerary-vessel-history-panel">
-      <div className="daily-report-history-heading"><div><h2>每日 Itinerary 記錄</h2><small>單船歷程｜09:00 自動快照＋手動快照｜每頁最多 30 天</small></div><div className="itinerary-history-actions"><button className="btn small primary" onClick={onBack}>返回全船記錄</button><button className="btn small ghost" disabled={loading || catalogueLoading} onClick={() => { openGeneration.current += 1; setOpeningReportId(''); setPreview(null); setRefreshCount(value => value + 1); }}>↻ 刷新</button></div></div>
+      <div className="daily-report-history-heading"><div><h2>每日 Itinerary 記錄</h2><small>單船歷程｜09:00 自動快照＋手動快照｜每頁最多 30 天</small></div><div className="itinerary-history-actions">{portHistory}<button className="btn small primary" onClick={onBack}>返回全船記錄</button><button className="btn small ghost" disabled={loading || catalogueLoading} onClick={() => { openGeneration.current += 1; setOpeningReportId(''); setPreview(null); setRefreshCount(value => value + 1); }}>↻ 刷新</button></div></div>
       <div className="itinerary-vessel-history-filter"><label>船舶<select aria-label="單船歷程船舶" value={query.vesselId} disabled={catalogueLoading} onChange={event => { setDate(''); changeQuery({ vesselId:event.target.value, page:1, date:null }); }}><option value="">{catalogueLoading ? '讀取船舶中…' : '請選擇船舶'}</option>{vessels.map(vessel => <option key={vessel.vesselId} value={vessel.vesselId}>{vesselHistoryDisplayName(vessel.vesselId, vessel.vesselName, vesselNames)}</option>)}</select></label>
         <div className="daily-report-date-locator"><input type="date" aria-label="單船歷程日期" value={date} disabled={!query.vesselId || loading} onChange={event => { setDate(event.target.value); setNotice(''); }}/><button className="btn small ghost" disabled={!query.vesselId || loading} onClick={() => date ? changeQuery({ ...query, date }) : setNotice('請先選擇日期')}>定位日期</button></div>
       </div>
@@ -216,8 +218,9 @@ const EMPTY_ITINERARY_PAGE: ItineraryDailyReportPage = {
   setToken:'d41d8cd98f00b204e9800998ecf8427e',
 };
 
-export default function ReportDailyHistories({ actorUserId, morningReports, onOpenMorning, refreshToken = 0, vesselNames = [] }: {
+export default function ReportDailyHistories({ actorUserId, morningReports, onOpenMorning, refreshToken = 0, vesselNames = [], portHistory }: {
   actorUserId:string;
+  portHistory?:React.ReactNode;
   morningReports:AgendaReport[];
   onOpenMorning:(report:AgendaReport)=>void;
   refreshToken?:number;
@@ -312,7 +315,7 @@ export default function ReportDailyHistories({ actorUserId, morningReports, onOp
 
   return <>
     <div className="grid cols-2 report-daily-history-grid">
-      {singleVessel ? <ItineraryVesselHistoryPanel key={identity} actorUserId={actorUserId} refreshToken={refreshToken} vesselNames={vesselNames} onBack={() => changeView(false)}/> : <ItineraryDailyHistoryPanel pageData={pageData} loading={loading} errorText={errorText} openingReportId={openingReportId} onRefresh={() => void refresh(pageData.page)} onPage={page => void refresh(page)} onLocate={locate} onOpen={report => void open(report)} onShowVessel={() => changeView(true)}/>}
+      {singleVessel ? <ItineraryVesselHistoryPanel key={identity} portHistory={portHistory} actorUserId={actorUserId} refreshToken={refreshToken} vesselNames={vesselNames} onBack={() => changeView(false)}/> : <ItineraryDailyHistoryPanel portHistory={portHistory} pageData={pageData} loading={loading} errorText={errorText} openingReportId={openingReportId} onRefresh={() => void refresh(pageData.page)} onPage={page => void refresh(page)} onLocate={locate} onOpen={report => void open(report)} onShowVessel={() => changeView(true)}/>}
       <MorningDailyHistoryPanel reports={morningReports} onOpen={onOpenMorning}/>
     </div>
     {preview && <ItineraryDailyReportPreview report={preview} vesselNames={vesselNames} close={() => setPreview(null)}/>}
