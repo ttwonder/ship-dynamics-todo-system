@@ -25,9 +25,11 @@ dialog.port-history {
 .port-history .pc-extra,.port-history .pc-help{padding:5px;background:#f6f8ff;max-height:24vh;overflow:auto;flex-shrink:0}
 .port-history .pc-tally{gap:4px}
 .port-history [data-level=A]{--color:#006b59;--tint:#dcf5eb}
-.port-history [data-level=B]{--color:#8d4b08;--tint:#fff0ce}
-.port-history [data-level=C]{--color:#a4333c;--tint:#ffeaeb}
-.port-history [data-level=ABC]{--color:#5641ac;--tint:#eee9ff}
+.port-history [data-level=B]{--color:#145aae;--tint:#e4f0ff}
+.port-history [data-level=C]{--color:#914407;--tint:#fff0ce}
+.port-history [data-level=D]{--color:#555f71;--tint:#eaedf2}
+.port-history :is([data-level=AB],[data-level=ABCD]){--color:#41358b;--tint:#eee9ff}
+.port-history .pc-code{background:var(--tint);border-radius:3px;padding:1px 4px;font-size:11px}
 .port-history button[data-level],.port-history .pc-code{color:var(--color)}
 .port-history button[aria-pressed=true]{background:var(--tint);border-color:var(--color)}
 .port-history .pc-status{font-size:12px;min-height:18px;color:var(--dim)}
@@ -70,6 +72,7 @@ dialog.port-history {
   .port-history input[type=date]{flex:1;min-width:0}
   .port-history :is(th,td){padding:3px 2px;font-size:11px}
   .port-history :is(.pc-tally strong,footer,.pc-muted,.pc-status){font-size:11px}
+  .port-history .pc-tally strong{margin:0}
   .port-history .pc-tally button{flex:1;font-size:11px;padding:2px}
   .port-history .pc-shell header>div{margin-left:0}
   .port-history th:nth-child(4),.port-history .pc-solo th:nth-child(3){width:21%}

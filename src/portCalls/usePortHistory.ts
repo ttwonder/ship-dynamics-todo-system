@@ -3,6 +3,7 @@ import { HistoryUnavailable, readCalls, type PortCache, type Progress } from './
 import type { PortCall } from './portHistory';
 
 interface Result { ship:string; at:Date; added:number; calls:PortCall[] }
+export const PORT_HISTORY_REFRESH_MINUTES=2;
 const checking={label:'正在核對雲端版本…'};
 export function usePortHistory(actor:string,ship:string) {
   const cache=useRef<PortCache|undefined>(undefined);
@@ -46,7 +47,7 @@ export function usePortHistory(actor:string,ship:string) {
         running=false;
         if(active){
           window.clearTimeout(timeout);setProgress(undefined);
-          if(schedule) next=window.setTimeout(()=>{if(document.visibilityState==='visible') void run();},30000);
+          if(schedule) next=window.setTimeout(()=>{if(document.visibilityState==='visible') void run();},PORT_HISTORY_REFRESH_MINUTES*60_000);
         }
       }
     };

@@ -15,7 +15,7 @@ fs.mkdirSync(evidenceRoot,{recursive:true});
 const output=fs.mkdtempSync(path.join(evidenceRoot,'port-history-'));
 const profile=path.join(output,'chrome-profile');
 const evidence={label:'真實 App UI＋測試資料＋本機 PGlite；非正式 Supabase',status:'RUNNING',cases:[],errors:[],externalRequests:[],geometry:[],head:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim()};
-const files=['src/App.tsx','src/Dashboard.tsx','src/ReportDailyHistories.tsx','src/styles.css','src/itinerary/ItineraryDashboard.tsx',...fs.readdirSync('src/portCalls').map(f=>'src/portCalls/'+f),installation,verification];
+const files=['src/App.tsx','src/Dashboard.tsx','src/ReportDailyHistories.tsx','src/styles.css','src/itinerary/ItineraryDashboard.tsx','src/itinerary/itineraryVesselDisplay.ts','src/vesselDisplay.ts',...fs.readdirSync('src/portCalls').map(f=>'src/portCalls/'+f),installation,verification];
 evidence.inputs=Object.fromEntries(files.map(p=>[p,createHash('sha256').update(fs.readFileSync(p)).digest('hex')]));
 const save=()=>fs.writeFileSync(path.join(output,'evidence.json'),JSON.stringify(evidence,null,2));
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
@@ -32,7 +32,19 @@ const press=async key=>{const code={Home:36,ArrowDown:40,Enter:13,Escape:27,Tab:
 const fill=async(selector,value)=>{await evaluate(`(()=>{const n=document.querySelector(${JSON.stringify(selector)});if(!n||n.disabled)throw Error('input missing');n.focus();n.select();})()`);await call('Input.insertText',{text:value});};
 const screen=async name=>{await evaluate("document.fonts.ready.then(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))))");fs.writeFileSync(path.join(output,name+'.png'),Buffer.from((await call('Page.captureScreenshot',{format:'png'})).data,'base64'));};
 const check=async(name,fn)=>{await fn();evidence.cases.push({name,status:'PASS'});save();};
-const release=async()=>{assert.ok(held);const target=held;held=null;await call('Fetch.continueResponse',{requestId:target.requestId});await wait(180);};
+// Switching ships aborts the old read. Accept a stale CDP interception only
+// when Chrome confirms cancellation of that exact request in this session.
+const canceled=new Set();
+const resume=async(target,session)=>{
+  try{await call('Fetch.continueResponse',{requestId:target.requestId},session);}
+  catch(e){
+    if(e.message!=='Invalid InterceptionId.'||!target.networkId||target.request.url!==`${qa.origin}/rest/v1/rpc/${rpc}`)throw e;
+    const key=session+':'+target.networkId;
+    await until(()=>canceled.has(key),'matching canceled port read',1500);
+    (evidence.canceledReads??=[]).push({networkId:target.networkId,confirmed:true});
+  }
+};
+const release=async()=>{assert.ok(held);const target=held;held=null;await resume(target,sessionId);await wait(180);};
 try{
  qa=await createRecordStorageLocalQa({browserAuthority:true});
  const {installMorningOracle,schedulerSql}=await import('./record-daily-morning-local-fixture.mjs');
@@ -42,15 +54,20 @@ try{
  evidence.readback=await installAndSeed(qa);
  assert.equal((await fetch(qa.origin+'/__qa/health')).status,200);
  browser=spawn('C:/Program Files/Google/Chrome/Application/chrome.exe',['--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check','--disable-background-networking','--remote-debugging-port=0',`--explicitly-allowed-ports=${new URL(qa.origin).port}`,`--user-data-dir=${profile}`,'about:blank'],{stdio:'ignore'});
- await until(()=>fs.existsSync(path.join(profile,'DevToolsActivePort')),'Chrome ready');
- const [port,socket]=fs.readFileSync(path.join(profile,'DevToolsActivePort'),'utf8').trim().split(/\r?\n/);ws=new WebSocket(`ws://127.0.0.1:${port}${socket}`);
+ let port,socket;
+ await until(()=>{
+   try{[port,socket]=fs.readFileSync(path.join(profile,'DevToolsActivePort'),'utf8').trim().split(/\r?\n/);return Number(port)>0&&socket?.startsWith('/devtools/');}
+   catch(e){if(!['ENOENT','EBUSY'].includes(e.code))throw e;return false;}
+ },'Chrome debug endpoint ready');
+ ws=new WebSocket(`ws://127.0.0.1:${port}${socket}`);
  await new Promise((r,j)=>{ws.addEventListener('open',r,{once:true});ws.addEventListener('error',j,{once:true});});
  ws.addEventListener('message',event=>{const m=JSON.parse(event.data);if(m.id){const p=pending.get(m.id);if(p){pending.delete(m.id);m.error?p.reject(new Error(m.error.message)):p.resolve(m.result);}return;}
   void(async()=>{
+   if(m.method==='Network.loadingFailed'&&m.params.canceled)canceled.add(m.sessionId+':'+m.params.requestId);
    if(m.method==='Runtime.exceptionThrown')evidence.errors.push(m.params.exceptionDetails.exception?.description||m.params.exceptionDetails.text);
    if(m.method==='Page.javascriptDialogOpening'){const allowed=m.params.type==='confirm'&&m.params.message.startsWith('同步最新會保留本機修改');if(!allowed)evidence.errors.push('Unexpected dialog: '+m.params.message);await call('Page.handleJavaScriptDialog',{accept:allowed},m.sessionId);}
    if(m.method==='Network.requestWillBeSent'&&/^https?:/.test(m.params.request.url)&&new URL(m.params.request.url).origin!==qa.origin)evidence.externalRequests.push(new URL(m.params.request.url).origin);
-   if(m.method==='Fetch.requestPaused'){const body=JSON.parse(m.params.request.postData||'{}');if(holdPredicate?.(body,m.params.request.url)){holdPredicate=null;held=m.params;return;}await call('Fetch.continueResponse',{requestId:m.params.requestId},m.sessionId);}
+   if(m.method==='Fetch.requestPaused'){const body=JSON.parse(m.params.request.postData||'{}');if(holdPredicate?.(body,m.params.request.url)){holdPredicate=null;held=m.params;return;}await resume(m.params,m.sessionId);}
   })().catch(e=>evidence.errors.push(e.message));
  });
  const {targetId}=await call('Target.createTarget',{url:'about:blank'},null);({sessionId}=await call('Target.attachToTarget',{targetId,flatten:true},null));
@@ -58,7 +75,6 @@ try{
  await call('Network.setBlockedURLs',{urls:['https://*','http://*.supabase.co/*']});
  await call('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
  await call('Fetch.enable',{patterns:[{urlPattern:`${qa.origin}/rest/v1/rpc/${rpc}`,requestStage:'Response'}]});
- await call('Browser.setDownloadBehavior',{behavior:'allow',downloadPath:output},null);
  await call('Page.navigate',{url:qa.origin});
  await until(async()=>(await text()).includes('請輸入管理者設定的進站密碼。'),'site gate');await fill('input[type=password]',qa.password);await click('進入系統');
  await until(async()=>(await text()).includes('人員登入／切換'),'identity gate');await fill('input[type=password]',qa.password);await click('登入');
@@ -98,6 +114,22 @@ try{
    assert.equal(entry.next,neighbor);assert.ok(entry.visible&&entry.icon);assert.equal(entry.color,'rgb(255, 255, 255)');
    assert.notEqual(entry.fill,'rgb(255, 255, 255)');assert.notEqual(entry.fill,'rgba(0, 0, 0, 0)');
  };
+ const checkOrder=async()=>{
+   const options=await evaluate(`[...${q('.pc-ship')}.options].filter(o=>o.value==='qa-v1'||o.value==='qa-v2').map(o=>[o.value,o.text])`);
+   assert.deepEqual(options,[['qa-v1','測試二號 QA 2'],['qa-v2','測試一號 QA 10']],'same English numeric order as the Itinerary selector, not the Chinese labels');
+   assert.match(await evaluate(q('header .pc-wide')+'.textContent'),/每 2 分鐘檢查/);
+ };
+ const active=()=>evaluate(q('.pc-tally [aria-pressed=true]')+'.dataset.level');
+ const grades=()=>evaluate(`[...${modal}.querySelectorAll('tr[data-level]')].map(n=>n.dataset.level)`);
+ const choose=async(k,n)=>{await clickNode(q(`.pc-tally [data-level=${k}]`));await ready(n);assert.equal(await active(),k);};
+ const download=async label=>{
+   const folder=path.join(output,label);fs.mkdirSync(folder);
+   await call('Browser.setDownloadBehavior',{behavior:'allow',downloadPath:folder},null);
+   await click('匯出 Excel',modal);
+   const file=()=>fs.readdirSync(folder).find(f=>f.endsWith('.xlsx'));await until(()=>file(),'spreadsheet');
+   const {default:Excel}=await import('exceljs');const book=new Excel.Workbook();await book.xlsx.readFile(path.join(folder,file()));
+   return book.worksheets[0];
+ };
  await check('dashboard entry position, immediate and measured progress',async()=>{
    await click('顯示Itinerary');await until(()=>evaluate(`Boolean(${button('到港歷史')})`),'toolbar');
    for(const width of [390,1440])await checkEntry('dashboard','.itinerary-toolbar-actions','打開船端網頁',width);
@@ -105,15 +137,25 @@ try{
    assert.equal(await evaluate(q('progress')+`.hasAttribute('value')`),false);assert.match(await txt(),/核對雲端/);
    holdPredicate=b=>b.p_ranges?.some(r=>r.lo>0);await release();await until(()=>held,'second page held');
    assert.deepEqual(await evaluate(`[${q('progress')}.value,${q('progress')}.max]`),[128,133]);
-   assert.equal((await rows()).length,0);await screen('progress');await release();await ready(2);
+   assert.equal((await rows()).length,0);await screen('progress');await release();assert.equal(await active(),'AB');await ready(2);
    assert.match(await txt(),/裝貨/);assert.doesNotMatch(await txt(),/裝貨中|卸貨中|OMIT-|ALTERNATIVE/);
-   assert.match(await txt(),/非油量/);assert.match(await txt(),/測試一號 QA ONE/);assert.match(await txt(),/測試二號 QA TWO/);await screen('dashboard-list');
+   assert.match(await txt(),/非油量/);assert.match(await txt(),/測試二號 QA 2/);assert.match(await txt(),/測試一號 QA 10/);await checkOrder();await screen('dashboard-list');
+ });
+ await check('A+B default, grades, plan exclusion and reset without requests',async()=>{
+   const old=count();assert.deepEqual(await grades(),['A','B']);
+   for(const [k,port] of [['A','SINGAPORE'],['B','KAOHSIUNG'],['C','JIAXING'],['D','NINGBO']]) {
+     await choose(k,1);assert.deepEqual(await grades(),[k]);assert.ok((await rows())[0].includes(port));
+   }
+   await choose('ABCD',4);assert.deepEqual(await grades(),['A','B','C','D']);await screen('all-grades');
+   await click('篩選',modal);await select('日期比對','exact');await ready(3);assert.deepEqual(await grades(),['A','B','C']);
+   await select('日期比對','first');await ready(2);assert.deepEqual(await grades(),['A','B']);
+   await click('重設',modal);await ready(2);assert.equal(await active(),'AB');assert.equal(count(),old);
  });
  await check('no query on filters, LT range, zero results and detail trace',async()=>{
    const old=count();await select('區域','東亞');await ready(1);assert.match((await rows())[0],/KAOHSIUNG/);
    await fillNativeDate(evaluate,call,'dialog.port-history input[aria-label="起日（港口 LT）"]','2026-02-01');
    await fillNativeDate(evaluate,call,'dialog.port-history input[aria-label="迄日（含當日）"]','2026-02-01');await ready(1);
-   await clickNode(q('tr[data-level] td button'));assert.match(await txt(),/v137/);assert.match(await txt(),/v138/);await screen('trace');
+   await clickNode(q('tr[data-level] td button'));assert.match(await txt(),/v137/);assert.match(await txt(),/v138/);assert.match(await txt(),/依行程推定/);await screen('trace');
    await fill('dialog.port-history input[type=search]','missing');await ready(0);await click('重設',modal);await ready(2);
    await select('港口','SINGAPORE');await ready(1);assert.match((await rows())[0],/加油/);
    assert.equal(count(),old);await click('重設',modal);await ready(2);
@@ -126,15 +168,19 @@ try{
    const f=held;held=null;await call('Fetch.failRequest',{requestId:f.requestId,errorReason:'Failed'});
    await until(async()=>/並非最新/.test(await txt()),'stale warning');assert.match(await txt(),/Test cargo/);await screen('retry');
    await click('重試',modal);await until(async()=>/Revised 140 MT/.test(await txt()),'delta published');await ready(2);
+   assert.deepEqual(await grades(),['A','A']);assert.match((await rows())[1],/02\/01.*02\/02/);
+   await choose('ABCD',4);const sheet=await download('all');assert.equal(sheet.rowCount,5);
+   assert.deepEqual([2,3,4,5].map(i=>sheet.getCell(`A${i}`).value),['A 高可信','A 高可信','C 待核','D 計畫']);
+   assert.equal(sheet.getCell('T3').value,'2026-02-02');assert.equal(sheet.getCell('U3').value,'2026-02-01');
+   assert.equal(sheet.getCell('F3').value,'2026-02-01、2026-02-02');assert.equal(sheet.getCell('M3').value,'Revised 140 MT');
+   assert.match(sheet.getCell('C5').value,/計畫/);assert.ok(!sheet.getCell('F5').value);assert.equal(sheet.getCell('V5').value,'v135');
+   await choose('AB',2);
  });
  await check('switch while loading, filtered Excel download with real cells',async()=>{
    holdPredicate=b=>b.p_vessel_id==='qa-v1';await select('船舶','qa-v1');await until(()=>held,'old ship paused');
    assert.deepEqual(await rows(),[]);await select('船舶','qa-v2');await ready(1);assert.match((await rows())[0],/SINGAPORE/);
-   try{await release();}catch(e){assert.match(e.message,/Invalid InterceptionId|Invalid state|No resource|Invalid requestId/i);}
-   assert.match((await rows())[0],/SINGAPORE/);await click('匯出 Excel',modal);
-   const file=()=>fs.readdirSync(output).find(f=>f.endsWith('.xlsx'));await until(()=>file(),'spreadsheet');
-   const {default:Excel}=await import('exceljs');const book=new Excel.Workbook();await book.xlsx.readFile(path.join(output,file()));
-   const sheet=book.worksheets[0];assert.equal(sheet.rowCount,2);assert.equal(sheet.getCell('H2').value,'SINGAPORE');assert.match(sheet.getCell('M2').value,/非油量/);
+   await release();
+   assert.match((await rows())[0],/SINGAPORE/);const sheet=await download('single');assert.equal(sheet.getCell('A2').value,'A 高可信');assert.equal(sheet.rowCount,2);assert.equal(sheet.getCell('H2').value,'SINGAPORE');assert.match(sheet.getCell('M2').value,/非油量/);
    await click('重設',modal);await ready(2);await narrow(390);await narrow(1280);await press('Escape');await until(()=>evaluate('!'+modal),'close');
  });
  await check('reports entry and separate vessel snapshot preserved',async()=>{
@@ -142,8 +188,10 @@ try{
    await checkEntry('fleet','.itinerary-history-actions','單船歷程',1280);
    await click('單船歷程');await until(()=>evaluate(`Boolean(${button('返回全船記錄')})`),'single history');
    for(const width of [390,1440])await checkEntry('single','.itinerary-history-actions','返回全船記錄',width);
-   await click('到港歷史');await ready(2);assert.match(await txt(),/Revised 140 MT/);await screen('reports-list');
-   const old=count();await until(()=>count()>old,'automatic visible refresh',38000);await ready(2);assert.equal(count(),old+1);
+   await click('到港歷史');await ready(2);assert.match(await txt(),/Revised 140 MT/);await checkOrder();await screen('reports-list');
+   const old=count(),started=Date.now();await until(()=>count()>old,'two-minute visible refresh',128000);
+   evidence.portAutoRefreshMs=Date.now()-started;assert.ok(evidence.portAutoRefreshMs>=115000,evidence.portAutoRefreshMs);
+   await ready(2);assert.equal(count(),old+1);
    assert.match(await txt(),/無新增版本/);await click('關閉',modal);
    await until(()=>evaluate('!'+modal),'close');
    await click('返回全船記錄');await click('到港歷史');await ready(2);await click('關閉',modal);
