@@ -7,6 +7,7 @@ import { taskVesselIds } from './taskVesselScope';
 import { deriveVesselAttention, manualVesselAttentionAllowed, VESSEL_ATTENTION_LEVELS, vesselAttentionClass, vesselAttentionPriorityCount } from './vesselAttention';
 import QuickMorningPicker from './QuickMorningPicker';
 import FleetBriefButton from './FleetBriefButton';
+import PortCallButton from './portCalls/PortCallButton';
 import type {FleetBriefCapture} from './fleetBriefTypes';
 import FleetRiskEntry from './fleetRisk/FleetRiskEntry';
 import {useFleetRisk,type FleetRiskController} from './fleetRisk/useFleetRisk';
@@ -68,9 +69,10 @@ interface DashboardProps {
   canCreateTasks: boolean;
   canUseMeetings: boolean;
   canUseReports: boolean;
+  historyVessels?: Vessel[];
 }
 
-export default function Dashboard({ fleetRisk, user, itineraryActor, itineraryOperationalFeed, users, supervisorOrder, onSaveSupervisorOrder, vessels, tasks, calendarTasks, internalControlCases, meetings, selected, setSelected, batchSelected, setBatchSelected, onOpenVessel, onEdit, onAddTask, onToggleAttention, attentionSaveStates = {}, onRetryAttentionSave = () => undefined, onAdjustAttention, onStartMeeting, onPrepareFleetBrief, briefScopeKey, onOpenReport, onTaskMetric, onOpenBatchManagedVessels, canEdit, canCreateTasks, canUseMeetings, canUseReports }: DashboardProps) {
+export default function Dashboard({ fleetRisk, user, itineraryActor, itineraryOperationalFeed, users, supervisorOrder, onSaveSupervisorOrder, vessels, tasks, calendarTasks, internalControlCases, meetings, selected, setSelected, batchSelected, setBatchSelected, onOpenVessel, onEdit, onAddTask, onToggleAttention, attentionSaveStates = {}, onRetryAttentionSave = () => undefined, onAdjustAttention, onStartMeeting, onPrepareFleetBrief, briefScopeKey, onOpenReport, onTaskMetric, onOpenBatchManagedVessels, canEdit, canCreateTasks, canUseMeetings, canUseReports, historyVessels }: DashboardProps) {
   const [vesselFilters, setVesselFilters] = useState(emptyVesselFilterState);
   const [keyword, setKeyword] = useState('');
   const localRisk=useFleetRisk({enabled:!fleetRisk});
@@ -198,7 +200,7 @@ export default function Dashboard({ fleetRisk, user, itineraryActor, itineraryOp
       <input className="dashboard-search" value={keyword} onChange={event => setKeyword(event.target.value)} placeholder="搜尋船名、港口、貨物、動態..." />
       <VesselFilterControls showTokyoRisk key={user.id} filters={vesselFilters} shipTypes={shipTypes} supervisors={supervisors} onChange={setVesselFilters} showMeeting={canUseMeetings} supervisorOrder={supervisorOrder} onSaveSupervisorOrder={user.isActive && (user.role==='owner'||user.role==='admin') ? onSaveSupervisorOrder : undefined}/>
     </div>
-    {dashboardMode!=='cards'?<Suspense fallback={<div className="itinerary-empty">正在載入 Itinerary 視圖…</div>}><ItineraryDashboard user={user} actor={itineraryActor} operationalFeed={itineraryOperationalFeed} vessels={visible} calendarTaskVessels={vessels} calendarTasks={calendarTasks} displayMode={dashboardMode==='calendar'?'calendar':'table'} onDisplayModeChange={changeItineraryView} selectedVesselIds={dashboardMode==='calendar'?calendarSelected:itinerarySelected} setSelectedVesselIds={dashboardMode==='calendar'?setCalendarSelected:setItinerarySelected}/></Suspense>:<div className="fleet-card-grid">{visible.map(vessel => {
+    {dashboardMode!=='cards'?<Suspense fallback={<div className="itinerary-empty">正在載入 Itinerary 視圖…</div>}><ItineraryDashboard user={user} actor={itineraryActor} portHistory={<PortCallButton key={briefScopeKey||user.id} actor={user.id} vessels={historyVessels||vessels} initialShip={itinerarySelected.length===1?itinerarySelected[0]:undefined} canExport={canUseReports}/>} operationalFeed={itineraryOperationalFeed} vessels={visible} calendarTaskVessels={vessels} calendarTasks={calendarTasks} displayMode={dashboardMode==='calendar'?'calendar':'table'} onDisplayModeChange={changeItineraryView} selectedVesselIds={dashboardMode==='calendar'?calendarSelected:itinerarySelected} setSelectedVesselIds={dashboardMode==='calendar'?setCalendarSelected:setItinerarySelected}/></Suspense>:<div className="fleet-card-grid">{visible.map(vessel => {
       const { attentionTasks, attentionResult } = filterFactsByVessel.get(vessel.id)!;
       const urgent = vesselAttentionPriorityCount(attentionResult, attentionTasks, '急');
       const high = vesselAttentionPriorityCount(attentionResult, attentionTasks, '高');

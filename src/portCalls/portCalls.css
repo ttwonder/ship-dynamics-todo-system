@@ -1,0 +1,79 @@
+dialog.port-history {
+  --ink:#222c48;--dim:#56637b;--line:#dfe4ef;--accent:#5843af;
+  box-sizing:border-box; width:min(97vw,1870px);max-width:97vw;height:91dvh;max-height:96dvh;margin:auto;
+  padding:10px 14px;border:1px solid var(--line);border-radius:12px;box-shadow:0 12px 60px #231e4450;
+  background:#fff;color:var(--ink);font:13px/1.36 'Segoe UI','Microsoft JhengHei','PingFang TC',sans-serif;
+  font-variant-numeric:tabular-nums;text-align:left;overflow:auto;color-scheme:light;
+}
+.port-history::backdrop {background:#20264164}
+.port-history .pc-shell{display:flex;flex-direction:column;min-width:0;height:100%;gap:6px}
+.port-history :is(header,.pc-tools,.pc-extra,.pc-tally,.pc-status,header>div,.pc-tools label){display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;margin:0}
+.port-history header{padding:0 0 7px;border-bottom:1px solid var(--line);background:white;position:static}
+.port-history .pc-shell header>div,.port-history .pc-tally strong{margin-left:auto}
+.port-history h2{margin:0 5px 0 0;font-size:19px;color:var(--ink)}
+.port-history :is(footer,small,.pc-muted){color:var(--dim);font-size:12px;line-height:1.4}
+.port-history :is(button,input,select){border:1px solid #d2d8e7;background:white;color:#303b5e;min-height:29px;height:29px;padding:3px 8px;margin:0;border-radius:6px;font:inherit;max-width:100%;width:auto;box-shadow:none}
+.port-history button{font-weight:600;cursor:pointer;white-space:nowrap}
+.port-history button:disabled{opacity:.55;cursor:default}
+.port-history button:enabled:hover,.port-history button[aria-expanded=true]{border-color:#8273ce;background:#f4f1ff}
+.port-history button.pc-close,.port-history button.pc-close:hover{background:var(--accent);border-color:var(--accent);color:white}
+.port-history .pc-tools select{flex:1 1 100px;min-width:90px}
+.port-history .pc-tools .pc-ship{flex:2 1 196px}
+.port-history .pc-tools label{flex-wrap:nowrap;width:auto;gap:4px}
+.port-history input[type=search]{flex:1 1 155px;min-width:100px}
+.port-history input[type=date]{min-width:115px;padding:3px 5px}
+.port-history .pc-extra,.port-history .pc-help{padding:5px;background:#f6f8ff;max-height:24vh;overflow:auto;flex-shrink:0}
+.port-history .pc-tally{gap:4px}
+.port-history [data-level=A]{--color:#006b59;--tint:#dcf5eb}
+.port-history [data-level=B]{--color:#8d4b08;--tint:#fff0ce}
+.port-history [data-level=C]{--color:#a4333c;--tint:#ffeaeb}
+.port-history [data-level=ABC]{--color:#5641ac;--tint:#eee9ff}
+.port-history button[data-level],.port-history .pc-code{color:var(--color)}
+.port-history button[aria-pressed=true]{background:var(--tint);border-color:var(--color)}
+.port-history .pc-status{font-size:12px;min-height:18px;color:var(--dim)}
+.port-history .pc-status [role=alert]{color:#9e320d;font-weight:bold}
+.port-history progress{accent-color:var(--accent);height:10px;width:clamp(64px,14vw,220px)}
+.port-history .pc-screen{overflow:auto;border:1px solid var(--line);border-radius:6px;min-height:145px;flex:1;overscroll-behavior:contain}
+.port-history table{width:100%;min-width:0;border-collapse:separate;border-spacing:0;table-layout:auto;font:inherit;color:var(--ink)}
+.port-history :is(td,th){padding:4px 6px;border:0;border-bottom:1px solid #e6eaf3;text-align:left;font-size:13px;line-height:1.35;vertical-align:middle;white-space:normal;overflow-wrap:anywhere;max-width:15vw}
+.port-history th{position:sticky;top:0;background:#edf1fb;z-index:1;color:#33456c;white-space:nowrap;font-weight:700;height:29px}
+.port-history tbody tr[data-level]{cursor:pointer}
+.port-history tbody tr:nth-child(even){background:#f8faff}
+.port-history tbody tr:is(.pc-open,:hover)[data-level]{background:#f1eeff}
+.port-history td:first-child{font-variant-numeric:tabular-nums}
+.port-history td.pc-cargo{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:19vw}
+.port-history table.pc-solo td.pc-cargo{max-width:30vw}
+.port-history td:last-child:not(.pc-detail){width:28px;padding:1px}
+.port-history td button{height:25px;min-height:24px;width:26px;padding:0;color:var(--accent);border:none;background:transparent;font-size:17px}
+.port-history td.pc-detail{max-width:0;padding:0}
+.port-history .pc-trace{padding:8px 12px;border-left:3px solid var(--accent);background:#f4f4fe;font-size:12px;max-height:37vh;overflow:auto;line-height:1.55}
+.port-history .pc-trace ol{list-style:none;padding:0;margin:4px 0}
+.port-history .pc-trace li{border-top:1px solid #d8dbee;padding:4px 0;overflow-wrap:anywhere}
+.port-history .pc-empty{text-align:center;padding:22px 0;color:var(--dim)}
+.port-history .pc-narrow{display:none}
+@media(max-width:1060px){
+  .port-history :is(.pc-vessel,.pc-voy,.pc-zone,.pc-cargo,.pc-out,.pc-wide){display:none}
+  .port-history .pc-narrow{display:block;font-size:11px;overflow-wrap:anywhere}
+  .port-history th .pc-narrow{display:inline}
+  .port-history :is(th,td){max-width:25vw;font-size:12px;white-space:normal;padding:4px}
+  .port-history th:first-child{width:24%}.port-history th:nth-last-child(5){width:31%}
+  .port-history th:nth-child(4),.port-history .pc-solo th:nth-child(3){width:22%}
+  .port-history td small.pc-narrow{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+}
+@media(max-width:650px){
+  dialog.port-history{width:calc(100% - 6px);max-width:calc(100% - 6px);height:97dvh;max-height:97dvh;padding:6px}
+  .port-history :is(.pc-tools,header,.pc-tally,header>div,.pc-shell){gap:4px}
+  .port-history :is(button,input,select){font-size:12px;padding:2px 4px;min-height:27px;height:27px}
+  .port-history .pc-tools .pc-ship{flex:1 1 40%;min-width:0}
+  .port-history .pc-tools select{flex:1 1 23%;min-width:0}
+  .port-history .pc-tools label{flex:1 1 46%}
+  .port-history input[type=date]{flex:1;min-width:0}
+  .port-history :is(th,td){padding:3px 2px;font-size:11px}
+  .port-history :is(.pc-tally strong,footer,.pc-muted,.pc-status){font-size:11px}
+  .port-history .pc-tally button{flex:1;font-size:11px;padding:2px}
+  .port-history .pc-shell header>div{margin-left:0}
+  .port-history th:nth-child(4),.port-history .pc-solo th:nth-child(3){width:21%}
+  .port-history .pc-ship{width:125px}
+}
+
+.port-history .pc-shell header>div{justify-content:flex-end}

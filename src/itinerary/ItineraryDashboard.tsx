@@ -22,6 +22,7 @@ import './itinerary.css';
 import './itineraryCompact.css';
 
 interface ItineraryDashboardProps {
+  portHistory?: React.ReactNode;
   user: UserAccount;
   actor: ItineraryMainActor;
   operationalFeed?: ItineraryOperationalFeed;
@@ -69,7 +70,7 @@ function browserHolderId(): string {
   }
 }
 
-export default function ItineraryDashboard({ user, actor, operationalFeed, vessels, calendarTaskVessels, calendarTasks, selectedVesselIds, setSelectedVesselIds, displayMode: controlledDisplayMode, onDisplayModeChange }: ItineraryDashboardProps) {
+export default function ItineraryDashboard({ portHistory, user, actor, operationalFeed, vessels, calendarTaskVessels, calendarTasks, selectedVesselIds, setSelectedVesselIds, displayMode: controlledDisplayMode, onDisplayModeChange }: ItineraryDashboardProps) {
   const permissions = UNRESTRICTED_ITINERARY_PERMISSIONS;
   const demoMode = localDemoModeRequested();
   const [clockOrigin] = useState(() => Date.now());
@@ -357,6 +358,7 @@ export default function ItineraryDashboard({ user, actor, operationalFeed, vesse
     <div className="itinerary-toolbar no-print">
       <div><b>Itinerary 看板</b><span>已選 {selectedVesselIds.length}／目前可見 {vessels.length}</span></div>
       <div className="itinerary-toolbar-actions">
+        {portHistory}
         <a href={`${import.meta.env.BASE_URL}ship-itinerary.html`} target="_blank" rel="noopener noreferrer" className="btn small itinerary-ship-link">打開船端網頁</a>
         <button type="button" className="btn small ghost" onClick={toggleVisible} disabled={!visibleIds.length}>{everyVisibleSelected?'取消選取目前可見':'選取目前可見'}</button>
         <button type="button" className="btn small ghost" onClick={()=>setSelectedVesselIds([])} disabled={!selectedVesselIds.length}>清除選取</button>
