@@ -1,4 +1,5 @@
-import type { AppData, Vessel, UserAccount, VesselResponsibility, TemporaryMeeting } from './types';
+import type { AppData, Vessel, UserAccount, VesselResponsibility, TemporaryMeeting, TaskItem } from './types';
+import { isEligibleTaskOwner } from './permissions';
 import { taskVesselIds } from './taskVesselScope';
 import { taskIsClosedForScope } from './taskVesselProgress';
 import { hasActiveVesselDelegation } from './vesselDelegation';
@@ -78,6 +79,28 @@ export function vesselResponsibilityIncludes(row:{vesselResponsibilities?:Vessel
 export function canRetainVesselCommonContact(row:{vesselResponsibilities?:VesselResponsibility[]}|undefined,id:string,previousIds:string[],user:Pick<UserAccount,'id'|'isActive'|'role'>|undefined):boolean{
  return Boolean(row?.vesselResponsibilities&&previousIds.includes(id)&&user?.id===id&&user.isActive&&user.role!=='vessel');
 }
+
+// Historical references are not picker eligibility, authority, or notification recipients.
+// Only compare the same field on the persisted record. Missing and vessel accounts never qualify.
+export function retainedInactiveContact(user: UserAccount | undefined, previousIds: readonly string[] | undefined, nextIds: readonly string[]): boolean {
+  if (!user || user.isActive !== false || user.role === 'vessel' || !previousIds?.includes(user.id)) return false;
+  return nextIds.filter(id => id === user.id).length <= previousIds.filter(id => id === user.id).length;
+}
+
+export function taskContactsValidForSave(
+  data: Pick<AppData,'users'> & Partial<Pick<AppData,'settings'>>,
+  previous: TaskItem | undefined, ids: string[], vessels: Vessel[],
+): boolean {
+  const oldScope = previous ? taskVesselIds(previous) : [];
+  const original = vessels.every(vessel => oldScope.includes(vessel.id)) ? previous : undefined;
+  return ids.every(id => {
+    const user = data.users.find(entry => entry.id === id);
+    return isEligibleTaskOwner(data.settings?.rolePermissions, user, vessels)
+      || retainedInactiveContact(user, original?.ownerUserIds, ids)
+      || canRetainVesselCommonContact(original, id, original?.ownerUserIds ?? [], user);
+  });
+}
+
 export function retainedVesselResponsibilities(value:unknown):{vesselResponsibilities?:VesselResponsibility[]}{
  if(value===undefined)return {};
  if(!Array.isArray(value)||value.some(r=>!r||typeof r.vesselId!=='string'||!Array.isArray(r.managerUserIds)||r.managerUserIds.some((id:unknown)=>typeof id!=='string')))throw new Error('invalid-vessel-responsibilities');

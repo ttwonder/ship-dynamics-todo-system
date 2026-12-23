@@ -18,7 +18,7 @@ assert.match(page, /label="與會人員"[^>]+required/, '與會人員需标记�
 assert.match(page, /label="追蹤窗口"[^>]+required/, '追蹤窗口需标记必填');
 assert.match(page, /同與會人員/, '追蹤窗口需提供同與會人員快捷按鈕');
 assert.match(page, /label="追蹤窗口" required users=\{meetingPeople\}/, '追蹤窗口需可手動選擇 active 非船舶帳戶，不得因空涉船範圍無人可選');
-assert.match(page, /trackingUserIds: \[\.\.\.previous\.participantUserIds\]/, '同與會人員需複製與會人員到追蹤窗口');
+assert.match(page, /trackingUserIds: previous\.participantUserIds\.filter\(id=>meetingPeople\.some\(user=>user\.id===id\)\)/, '同與會人員只複製仍可選取的與會人員');
 assert.match(page, /label="負責人"/, '负责人需提供下拉多选');
 assert.match(page, /請至少選擇一位與會人員/, '保存时需拒绝空與會人員');
 assert.match(page, /請至少選擇一位追蹤窗口/, '保存时需拒绝空追蹤窗口');
@@ -99,6 +99,51 @@ try {
     tasks, meetingId: 'm-new', vesselIds: ['v1'], followUps: [{ id: 'f1', description: '跟进' }], priority: '高', expectedDate: '2026-07-31', departments: ['航務部'], ownerUserIds: ['u1'], initialStatus: '待执行', actorId: 'owner', actorName: 'Owner', at: '2026-07-20T00:00:00.000Z',
   });
   assert.deepEqual(tasks[0].ownerUserIds, ['u1'], '修改会议追蹤窗口需同步现有待办');
+  // A retained tracker belongs to this particular historical task, not to every new decision.
+  const historical = structuredClone(tasks);
+  historical[0].ownerUserIds = ['u1','former'];
+  const sync = {
+    tasks: historical, meetingId:'m-new', vesselIds:['v1'], priority:'高', expectedDate:'', departments:['航務部'],
+    ownerUserIds:['u1','former'], inactiveTrackerIds:new Set(['former']), initialStatus:'待辦',
+    followUps:[{id:'f1',description:'跟进'},{id:'f2',description:'new decision'}],
+    at:'2026-07-25T02:00:00.000Z',actorId:'owner',actorName:'Owner',
+  };
+  // An unchanged two-vessel parent can still expand a legacy, closed single-vessel child.
+  const priorItems = [{...sync.followUps[0],distributeToVessels:true}];
+  const closed = {...structuredClone(historical[0]),distributeToVessels:true,isClosed:true,closedDate:'2026-07-24',closedBy:'u1'};
+  const pending = {...structuredClone(historical[0]),id:'pending',sourceMeetingItemId:'f2'};
+  const unchangedParent = {...sync,vesselIds:['v1','v2'],followUps:[...priorItems,sync.followUps[1]]};
+  for (const ownerUserIds of [sync.ownerUserIds,['u1']]) {
+    const children = [structuredClone(pending),structuredClone(closed)];
+    const before = structuredClone(children);
+    assert.throws(() => reconcileMeetingTasks({...unchangedParent,previousMeetingItems:unchangedParent.followUps,tasks:children,ownerUserIds}),
+      /已結案會議待辦/, 'a closed child must not carry an inactive owner to another vessel even after removal on the parent');
+    assert.deepEqual(children,before,'reject before changing any sibling, progress, contact or history');
+  }
+  const sameScope = [structuredClone(closed)];
+  reconcileMeetingTasks({...sync,followUps:priorItems,previousMeetingItems:priorItems,tasks:sameScope});
+  assert.deepEqual(sameScope,[closed],'the same scope remains saveable without rewriting the closed child');
+  const activeOnly = [{...structuredClone(closed),ownerUserIds:['u1']}];
+  reconcileMeetingTasks({...unchangedParent,tasks:activeOnly,followUps:priorItems,previousMeetingItems:priorItems});
+  assert.deepEqual(activeOnly[0].ownerUserIds,['u1']);
+  assert.deepEqual(activeOnly[0].vesselIds,['v1','v2']);
+  assert.equal(activeOnly[0].vesselProgress.find(v=>v.vesselId==='v1')?.isClosed,true);
+  assert.equal(activeOnly[0].isClosed,false);
+  const onlyFormer = structuredClone(historical);
+  onlyFormer[0].ownerUserIds = ['former'];
+  const frozen = structuredClone(onlyFormer);
+  assert.throws(() => reconcileMeetingTasks({...sync,tasks:onlyFormer,ownerUserIds:['former']}), /啟用中的追蹤窗口/,
+    'new work needs an active tracker even if a historical tracker is retained');
+  assert.deepEqual(onlyFormer,frozen,'reject before mutating the existing work');
+  const retained = reconcileMeetingTasks({...sync,tasks:onlyFormer,ownerUserIds:['former'],followUps:sync.followUps.slice(0,1)});
+  assert.equal(retained.created.length,0);
+  assert.deepEqual(onlyFormer[0].ownerUserIds,['former'],'historical work can still be saved');
+  const added = reconcileMeetingTasks(sync).created;
+  assert.equal(added.length,1);
+  assert.deepEqual(added[0].ownerUserIds,['u1'],'do not assign a disabled meeting tracker to a new child');
+  assert.deepEqual(historical.find(t=>t.sourceMeetingItemId==='f1').ownerUserIds,['u1','former']);
+  reconcileMeetingTasks(sync);
+  assert.deepEqual(historical.find(t=>t.sourceMeetingItemId==='f2').ownerUserIds,['u1'],'do not add the inactive contact on the next save either');
   const ownerNotices = buildTaskNotificationsForVessels(
     [{ id: 'u1', role: 'operator', department: '航務部', managedVesselIds: [], isActive: true }],
     [{ id: 'v1', assignedUserIds: ['u1'] }],

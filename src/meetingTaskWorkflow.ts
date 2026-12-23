@@ -19,6 +19,7 @@ interface ReconcileMeetingTasksInput {
   expectedDate: string;
   departments: string[];
   ownerUserIds?: string[];
+  inactiveTrackerIds?: ReadonlySet<string>;
   meetingTaskCategories?: string[];
   initialStatus: string;
   actorId: string;
@@ -517,6 +518,7 @@ export function meetingTaskLinkResolutionConflict({tasks,meetingId,nextItems,pre
 interface MeetingTaskClosedLinkConflictInput {
   tasks: TaskItem[];
   meetingId: string;
+  inactiveTrackerIds?: ReadonlySet<string>;
   nextVesselIds: string[];
   nextItems: MeetingTaskItem[];
   previousItems?: MeetingTaskItem[];
@@ -528,6 +530,7 @@ interface MeetingTaskClosedLinkConflictInput {
 export function meetingTaskClosedLinkConflict({
   tasks,
   meetingId,
+  inactiveTrackerIds,
   nextVesselIds,
   nextItems,
   previousItems = [],
@@ -557,6 +560,8 @@ export function meetingTaskClosedLinkConflict({
     if (!canonical || !meetingTaskIsClosed(canonical)) return false;
     const historicalIds = meetingTaskVesselIds(canonical);
     const safelyExpandsScope = historicalIds.every(id => targetIdSet.has(id)) && targetIds.some(id => !historicalIds.includes(id));
+    // A closed child keeps its own contacts, even if they have since left the parent roster.
+    if (safelyExpandsScope && canonical.ownerUserIds?.some(id => inactiveTrackerIds?.has(id))) return true;
     const projectedIds = safelyExpandsScope ? targetIds : historicalIds;
     const projectedScopeMode = safelyExpandsScope ? nextVesselScopeMode : (canonical.vesselScopeMode || 'vessels');
     const projectedTypeScopes = projectedScopeMode === 'types'
@@ -617,6 +622,7 @@ export const reconcileMeetingTasks = ({
   expectedDate,
   departments,
   ownerUserIds = [],
+  inactiveTrackerIds,
   meetingTaskCategories = [],
   initialStatus,
   actorId,
@@ -644,6 +650,9 @@ export const reconcileMeetingTasks = ({
     meetingTaskCategories,
   );
   const targetVesselIds = Array.from(new Set(vesselIds.filter(Boolean)));
+  // Parent history is not a new assignment. Check the child before reconciliation mutates its scope.
+  const ownersFor = (original?: TaskItem) => ownerUserIds.filter(id => !inactiveTrackerIds?.has(id)
+    || (original?.ownerUserIds.includes(id) && targetVesselIds.every(v => meetingTaskVesselIds(original).includes(v))));
   const normalizedTypeScopes = vesselScopeMode === 'types' ? Array.from(new Set(vesselTypeScopes.filter(Boolean))) : [];
   if(previousMeetingItems&&meetingTaskLinkResolutionConflict({tasks,meetingId,nextItems:normalizedFollowUps,previousItems:previousMeetingItems})){
     throw new Error('既有會議待辦的父事項關聯損壞或不明確，未保存任何變更');
@@ -651,6 +660,7 @@ export const reconcileMeetingTasks = ({
   if (meetingTaskClosedLinkConflict({
     tasks,
     meetingId,
+    inactiveTrackerIds,
     nextVesselIds: targetVesselIds,
     nextItems: normalizedFollowUps,
     previousItems: previousMeetingItems,
@@ -673,6 +683,7 @@ export const reconcileMeetingTasks = ({
   const allocatedTaskIds=new Map<string,string>();
   if(targetVesselIds.length){
     normalizedFollowUps.filter(item=>!grouped.has(item.id)).forEach(item=>{
+      if(ownerUserIds.length && !ownersFor().length) throw new Error('新增會議待辦請至少選擇一位啟用中的追蹤窗口');
       let allocated='';
       for(let attempt=0;attempt<32;attempt+=1){
         const candidate=createTaskId().trim();
@@ -805,7 +816,7 @@ export const reconcileMeetingTasks = ({
         categories: [...item.categories],
         expectedDate,
         departments: [...departments],
-        ownerUserIds: [...ownerUserIds],
+        ownerUserIds: ownersFor(originalTasksById.get(existingTask.id)),
         updatedBy: actorId,
         updatedAt: at,
       });
@@ -840,7 +851,7 @@ export const reconcileMeetingTasks = ({
       expectedDate,
       reportDate: at.slice(0, 10),
       departments: [...departments],
-      ownerUserIds: [...ownerUserIds],
+      ownerUserIds: ownersFor(),
       isClosed: itemClosed&&!distributedClosed,
       closedDate:itemClosed&&!distributedClosed?inheritedClosedDate:undefined,
       closedBy:itemClosed&&!distributedClosed?inheritedClosedBy:undefined,

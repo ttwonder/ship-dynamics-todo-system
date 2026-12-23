@@ -100,6 +100,32 @@ try {
   data.users.push(scopedOwner);
   data.vessels.push(otherVessel);
   vessel.assignedUserIds = [...new Set([...vessel.assignedUserIds, scopedOwner.id])];
+  const historical = structuredClone(data);
+  dataLayer.createInternalControlCases(historical, [makeCase('retained',true)], actor, at, { retained: projection });
+  const linked = historical.tasks.find(t => t.internalControlCaseId === 'retained');
+  linked.ownerUserIds = ['inactive-owner', actor.id];
+  linked.vesselResponsibilities = [{vesselId:vessel.id,managerUserIds:[scopedOwner.id]}];
+  const prior = structuredClone(historical);
+  const saveCase = (state,changes,ids) => {
+    const item = state.internalControlCases.find(c => c.id === 'retained');
+    return dataLayer.updateInternalControlCase(state,{...item,...changes},item.updatedAt,actor,'2026-07-25T02:00:00.000Z',{...projection,ownerUserIds:ids});
+  };
+  const { normalizeAppData } = await server.ssrLoadModule('/src/normalize.ts');
+  const legacy = structuredClone(prior);
+  delete legacy.tasks.find(t => t.id === linked.id).vesselResponsibilities;
+  assert.deepEqual(normalizeAppData(legacy).tasks.find(t => t.id === linked.id).ownerUserIds, linked.ownerUserIds,
+    'a reopened linked task without a handover must not lose its explicit historical contact on reload');
+  saveCase(historical,{isClosed:true,closedDate:'2026-07-25'},[...linked.ownerUserIds]);
+  const done = historical.tasks.find(t => t.id === linked.id);
+  assert.equal(done.isClosed,true);
+  assert.equal(done.closedDate,'2026-07-25');
+  for(const key of ['ownerUserIds','vesselResponsibilities','statusLogs'])assert.deepEqual(done[key],linked[key],key);
+  for(const id of ['missing','vessel-owner']){
+    assertAtomicRejection(prior,()=>saveCase(prior,{},[...linked.ownerUserIds,id]),/追蹤窗口/,'invalid addition');
+  }
+  assertAtomicRejection(prior,()=>saveCase(prior,{vesselId:otherVessel.id},linked.ownerUserIds),/追蹤窗口/,'no carry to another vessel');
+  saveCase(prior,{},[actor.id]);
+  assertAtomicRejection(prior,()=>saveCase(prior,{},linked.ownerUserIds),/追蹤窗口/,'no re-add after removal');
   dataLayer.createInternalControlCases(data, [makeCase('final-vessel-owner-scope', true)], actor, at, {
     'final-vessel-owner-scope': { ...projection, ownerUserIds: [scopedOwner.id] },
   });

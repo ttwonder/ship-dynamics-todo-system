@@ -1,4 +1,4 @@
-import { rebindReopenedVesselResponsibilities, changedVesselTeams, handoverReadTargets, applyVesselManagerHandover, canRetainVesselCommonContact, primaryVesselTeam } from './vesselManagerHandover';
+import { rebindReopenedVesselResponsibilities, changedVesselTeams, handoverReadTargets, applyVesselManagerHandover, taskContactsValidForSave, primaryVesselTeam } from './vesselManagerHandover';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import ShoreCaseActions from './ShoreCaseActions';
@@ -3552,7 +3552,7 @@ export default function App() {
       const savedScopeIds=taskVesselIds(saved);
       const savedScopeVessels=taskVessels(saved,prev.vessels);
       if(!savedScopeVessels.length||savedScopeVessels.length!==savedScopeIds.length||!canAccessAllVessels(prev.settings.rolePermissions,liveUser,savedScopeVessels)){failure='最終涉船範圍不存在或目前身份無權保存';return prev;}
-      if(saved.ownerUserIds.some(id=>!( !creating&&savedScopeIds.every(vesselId=>taskVesselIds(previous).includes(vesselId))&&canRetainVesselCommonContact(previous,id,previous.ownerUserIds,prev.users.find(user=>user.id===id)))&&!isEligibleTaskOwner(prev.settings.rolePermissions,prev.users.find(user=>user.id===id),savedScopeVessels))){failure='負責人已停用或不具備最終涉船範圍權限，請重新選擇';return prev;}
+      if(!taskContactsValidForSave(prev,creating?undefined:previous,saved.ownerUserIds,savedScopeVessels)){failure='負責人已停用或不具備最終涉船範圍權限，請重新選擇';return prev;}
       const kind=creating?'task_created':cancelled?'internal_control_cancelled':'task_updated';
       const previousNoticeVessels=creating?[]:cancelled?protectedVessels:taskVessels(previous,prev.vessels);
       const previousNoticeTask=creating?null:{

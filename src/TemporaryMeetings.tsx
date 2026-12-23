@@ -1,4 +1,4 @@
-import { rebindReopenedVesselResponsibilities, canRetainVesselCommonContact, meetingHandoverVesselIds } from './vesselManagerHandover';
+import { rebindReopenedVesselResponsibilities, canRetainVesselCommonContact, meetingHandoverVesselIds, retainedInactiveContact } from './vesselManagerHandover';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { MeetingStatisticsEntry } from './PageStatistics';
 import type { Dispatch, SetStateAction } from 'react';
@@ -582,20 +582,26 @@ export default function TemporaryMeetingsPage({ loadMeetings, authorizationEpoch
       if(requestedDraft.vesselScopeMode==='vessels'&&liveVesselIds.length!==requestedDraft.vessels.length){failure='涉船範圍權限已變更，請重新選擇';return prev;}
       const liveScopeVessels=liveVisibleVessels.filter(vessel=>liveVesselIds.includes(vessel.id));
       if(liveScopeVessels.length&&!canAccessAllVessels(prev.settings.rolePermissions,liveUser,liveScopeVessels)){failure='必須具備全部涉船範圍權限才能保存會議';return prev;}
-      const invalidParticipant=requestedDraft.participantUserIds.some(id=>!prev.users.some(user=>user.id===id&&user.isActive&&user.role!=='vessel'));
-      if(invalidParticipant){failure='與會人員已停用或不存在，請重新選擇';return prev;}
-      const invalidTracking=requestedDraft.trackingUserIds.some(id=>!prev.users.some(user=>user.id===id&&user.isActive&&user.role!=='vessel'));
-      if(invalidTracking){failure='追蹤窗口已停用或不存在，請重新選擇';return prev;}
-      const previousContacts=prev.meetings.find(item=>item.id===id);
-      const previousContactScope=previousContacts?meetingHandoverVesselIds(prev,previousContacts):[];
-      const invalidResponsible=requestedDraft.responsibleUserIds.some(id=>liveScopeVessels.length
-        ? !(liveScopeVessels.every(v=>previousContactScope.includes(v.id))&&canRetainVesselCommonContact(previousContacts,id,previousContacts?.responsibleUserIds||[],prev.users.find(user=>user.id===id)))&&!isEligibleTaskOwner(prev.settings.rolePermissions,prev.users.find(user=>user.id===id),liveScopeVessels)
-        : !prev.users.some(user=>user.id===id&&user.isActive&&user.role!=='vessel'));
-      if(invalidResponsible){failure='负责人已停用或不具备全部涉船范围权限，请重新选择';return prev;}
       const liveMeeting=prev.meetings.find(item=>item.id===id);
       if(wasCreating&&liveMeeting){failure='會議識別碼已存在，請重新建立';return prev;}
       if(!wasCreating&&(!liveMeeting||!meetingAppliesToUser(liveMeeting,liveVisibleVessels,canViewAll,liveUser.id))){failure='會議已被刪除或不再可存取，未保存任何變更';return prev;}
       if(!wasCreating&&liveMeeting!.updatedAt!==baseMeetingUpdatedAt){failure='會議已由其他操作更新，為避免覆蓋最新內容，本次未保存';return prev;}
+      const previousContactScope=liveMeeting?meetingHandoverVesselIds(prev,liveMeeting):[];
+      const inactiveTrackerIds=new Set(prev.users.filter(person=>!person.isActive).map(person=>person.id));
+      const validContacts=(field:'participantUserIds'|'trackingUserIds'|'responsibleUserIds')=>requestedDraft[field].every(userId=>{
+        const person=prev.users.find(user=>user.id===userId);
+        if(!person||person.role==='vessel')return false;
+        if(!person.isActive){
+          if(!liveMeeting||!liveVesselIds.every(v=>liveMeeting.vessels.includes(v))||!retainedInactiveContact(person,liveMeeting[field],requestedDraft[field]))return false;
+          return true;
+        }
+        if(field!=='responsibleUserIds'||!liveScopeVessels.length)return true;
+        return isEligibleTaskOwner(prev.settings.rolePermissions,person,liveScopeVessels)
+          || (liveVesselIds.every(v=>previousContactScope.includes(v))&&canRetainVesselCommonContact(liveMeeting,userId,liveMeeting?.responsibleUserIds||[],person));
+      });
+      if(!validContacts('participantUserIds')){failure='與會人員已停用或不存在，請重新選擇';return prev;}
+      if(!validContacts('trackingUserIds')){failure='追蹤窗口已停用或不存在，請重新選擇';return prev;}
+      if(!validContacts('responsibleUserIds')){failure='负责人已停用或不具备全部涉船范围权限，请重新选择';return prev;}
 
       const at=nowIso();
       const trustedStatus=sanitizeMeetingStatusMutation(requestedDraft.statusLogs,liveMeeting?.statusLogs||[],liveUser,at,()=>uid('meeting-log'));
@@ -636,7 +642,7 @@ export default function TemporaryMeetingsPage({ loadMeetings, authorizationEpoch
         failure='既有會議待辦的父事項關聯損壞或不明確，為避免遺失歷史，本次未保存';return prev;
       }
       if(meetingTaskClosedLinkConflict({
-        tasks:prev.tasks,meetingId:id,nextVesselIds:effectiveDraft.vessels,nextItems:effectiveDraft.taskItems,previousItems:previousMeetingItems,
+        tasks:prev.tasks,meetingId:id,inactiveTrackerIds,nextVesselIds:effectiveDraft.vessels,nextItems:effectiveDraft.taskItems,previousItems:previousMeetingItems,
         nextVesselScopeMode:effectiveDraft.vesselScopeMode,nextVesselTypeScopes:effectiveDraft.vesselTypeScopes,nextIsInternalControl:effectiveDraft.isInternalControl,
       })){failure='已結案會議待辦與新的涉船範圍、內部管控或分船設定衝突；請保留原設定或另建新事項';return prev;}
       const linkedInternalControlTasks=prev.tasks.filter(task=>task.sourceMeetingId===id&&(task.isInternalControl||liveMeeting?.isInternalControl)&&!taskIsClosedForScope(task,taskVesselIds(task)));
@@ -688,7 +694,7 @@ export default function TemporaryMeetingsPage({ loadMeetings, authorizationEpoch
           vesselTypeScopes:effectiveDraft.vesselTypeScopes,followUps:effectiveDraft.taskItems,priority:effectiveDraft.priority,
           isAbnormal:effectiveDraft.isAbnormal,isInternalControl:effectiveDraft.isInternalControl,
           meetingTaskCategories:prev.settings.meetingTaskCategories,
-          expectedDate:effectiveDraft.expectedDate,departments:effectiveDraft.departments,ownerUserIds:effectiveDraft.trackingUserIds,
+          expectedDate:effectiveDraft.expectedDate,departments:effectiveDraft.departments,ownerUserIds:effectiveDraft.trackingUserIds,inactiveTrackerIds,
           initialStatus:effectiveDraft.resolution,actorId:liveUser.id,actorName:liveUser.name,at,preserveExistingDescriptionItemIds,previousMeetingItems,
           internalControlCancellation:internalControlCancellationRequested?{authorized:true,at,by:liveUser.id}:undefined,
         });
@@ -1320,7 +1326,7 @@ export default function TemporaryMeetingsPage({ loadMeetings, authorizationEpoch
           <div className="temporary-picker"><div className="temporary-picker-title"><b>涉及部門 <span className="required-mark">*</span></b><span>{draft.departments.length} 個</span></div><div className="temporary-chip-grid departments">{data.settings.departments.map(department => <button type="button" key={department} className={`chip ${draft.departments.includes(department) ? 'on' : ''}`} onClick={() => toggleDepartment(department)}>{department}</button>)}</div></div>
           <div className="meeting-people-section">
             <MeetingPeoplePicker label="與會人員" required users={meetingPeople} departments={data.settings.departments} selectedIds={draft.participantUserIds} onChange={participantUserIds => changeDraft(previous => ({ ...previous, participantUserIds }))} />
-            <MeetingPeoplePicker label="追蹤窗口" required users={meetingPeople} departments={data.settings.departments} selectedIds={draft.trackingUserIds} onChange={trackingUserIds => changeDraft(previous => ({ ...previous, trackingUserIds }))} actions={<button type="button" className="btn small ghost" onClick={() => changeDraft(previous => ({ ...previous, trackingUserIds: [...previous.participantUserIds] }))}>同與會人員</button>} />
+            <MeetingPeoplePicker label="追蹤窗口" required users={meetingPeople} departments={data.settings.departments} selectedIds={draft.trackingUserIds} onChange={trackingUserIds => changeDraft(previous => ({ ...previous, trackingUserIds }))} actions={<button type="button" className="btn small ghost" onClick={() => changeDraft(previous => ({ ...previous, trackingUserIds: previous.participantUserIds.filter(id=>meetingPeople.some(user=>user.id===id)) }))}>同與會人員</button>} />
             <MeetingPeoplePicker label="負責人" users={responsiblePeople} departments={data.settings.departments} selectedIds={draft.responsibleUserIds} onChange={responsibleUserIds => changeDraft(previous => ({ ...previous, responsibleUserIds }))} />
           </div>
           {!creating && <section className="meeting-status-update">

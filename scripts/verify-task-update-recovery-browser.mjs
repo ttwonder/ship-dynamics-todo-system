@@ -17,7 +17,10 @@ fs.mkdirSync(root,{recursive:true});
 const run=fs.mkdtempSync(path.join(root,'ui-')),profile=path.join(run,'chrome');
 const hash=v=>createHash('sha256').update(typeof v==='string'||Buffer.isBuffer(v)?v:JSON.stringify(v)).digest('hex');
 const inputPaths=['src/App.tsx','src/EditModals.tsx','src/cloud.ts','src/cloudSyncError.ts','src/cloudBlockReceipt.ts','src/durableRelatedMutation.ts','scripts/record-storage-native-qa.mjs','scripts/record-storage-local-qa.mjs','scripts/tracking-browser-fixture.mjs','scripts/verify-task-update-recovery-browser.mjs'];
+inputPaths.push('src/vesselManagerHandover.ts','src/permissions.ts','src/taskWorkflow.ts','src/normalize.ts');
 const fingerprints=()=>Object.fromEntries(inputPaths.map(p=>[p,hash(fs.readFileSync(p))]));
+const formerLabel='QA retained contacts', completion='2026-10-10';
+let acceptCompletion=false;
 const receipt={kind:'existing-task-update-recovery-original-UI-native-PG',inputHead:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),status:'RUNNING',cases:[],network:[],errors:[],blockedExternal:[],commands:[{command:'node scripts/verify-task-update-recovery-browser.mjs',exit:null}],productionContacted:false};
 const save=()=>fs.writeFileSync(path.join(run,'receipt.json'),JSON.stringify(receipt,null,2));
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
@@ -78,12 +81,17 @@ async function check(id,fn){currentCase=id;try{await fn();receipt.cases.push({ca
 try {
  native=await createNativeRecordQa(run,receipt,{httpTransactions:true,initTimeoutMs:120000});
  qa=await createRecordStorageLocalQa({browserAuthority:true,internalControl:true,taskMember:true,scopedRead:true,performanceTrace:true,databaseFactory:async()=>native.adapter,preparePerformanceFixture:async initial=>{
+   const formerTask=structuredClone(initial.tasks.find(t=>t.id==='qa-unrelated-task'));
    for(const name of ['tasks','internalControlCases','meetings','agendaReports','taskDismissals','notifications','auditLogs'])initial[name]=[];
    initial.settings.departments=['督導','海務','船工'];
    const owner=initial.users.find(u=>u.id==='qa-owner');
    initial.users=[owner,...[['qa-operator','QA OPERATOR','督導'],['qa-marine','QA MARINE','海務'],['qa-engineer','QA ENGINEER','船工']].map(([id,name,department])=>({...owner,id,name,username:id,department,role:'operator',managedVesselIds:['qa-v2']})),{...owner,id:'qa-other',name:'QA OTHER MARINE',username:'qa-other',department:'海務',role:'operator',managedVesselIds:[]}];
    initial.vessels.forEach((v,i)=>{delete v.nameEn;v.name=v.fullName=v.shortName=`QA VESSEL ${i+1}`;v.assignedUserIds=i===1?['qa-operator','qa-marine','qa-engineer']:[];v.weeklyAttention=i===1?['materials-parts']:[];v.manualAttentionLevel=i===1?'特別關注':'';});
    initial.vessels.push({...structuredClone(initial.vessels[0]),id:'qa-inactive',name:'QA INACTIVE',fullName:'QA INACTIVE',shortName:'QA INACTIVE',isActive:false});
+   initial.users.push({...initial.users[1],id:'qa-former',name:'QA FORMER',username:'qa-former',isActive:false,managedVesselIds:[]});
+   Object.assign(formerTask,{description:formerLabel,reportDate:'2026-10-01',ownerUserIds:['qa-former','qa-operator','qa-marine'],
+     vesselResponsibilities:[{vesselId:'qa-v2',managerUserIds:['qa-operator','qa-marine','qa-engineer']}]});
+   initial.tasks.push(formerTask,{...structuredClone(formerTask),id:'qa-closed-twin',isClosed:true,closedBy:owner.id,closedDate:'2026-10-02'});
    if(false){
      initial.notifications=Array.from({length:1000},(_,i)=>({id:`qa-retained-notice-${i}`,userId:'qa-other',vesselId:'qa-v1',taskId:'qa-old-task',kind:'task_created',title:'QA retained notice',message:'Neutral retained notification',actorId:'qa-owner',createdAt:initial.updatedAt}));
      initial.auditLogs=Array.from({length:500},(_,i)=>({id:`qa-retained-audit-${i}`,at:initial.updatedAt,actorId:'qa-owner',actorName:'QA OWNER',actorRole:'owner',action:'update-vessel',entityType:'vessel',entityId:'qa-v1',detail:'Neutral retained audit'}));
@@ -105,7 +113,11 @@ try {
  ws.addEventListener('message',event=>{const m=JSON.parse(event.data);if(m.id){const p=pending.get(m.id);if(p){pending.delete(m.id);m.error?p.reject(new Error(m.error.message)):p.resolve(m.result);}return;}
   const handle=async()=>{
    if(m.method==='Runtime.exceptionThrown')receipt.errors.push(m.params.exceptionDetails.exception?.description||m.params.exceptionDetails.text);
-   if(m.method==='Page.javascriptDialogOpening'){const {type,message}=m.params;receipt.dialogs??=[];receipt.dialogs.push({caseId:currentCase,type,message});await call('Page.handleJavaScriptDialog',{accept:type==='confirm'||type==='beforeunload'},m.sessionId);}
+   if(m.method==='Page.javascriptDialogOpening'){
+     const {type,message}=m.params;receipt.dialogs??=[];receipt.dialogs.push({caseId:currentCase,type,message});
+     const close=acceptCompletion&&type==='prompt'&&message.includes('完成日期');
+     await call('Page.handleJavaScriptDialog',{accept:close||type==='confirm'||type==='beforeunload',...(close?{promptText:completion}:{})},m.sessionId);
+   }
    if(m.method==='Fetch.requestPaused'){
     const u=new URL(m.params.request.url),allowed=u.origin===qa.origin||['data:','blob:'].includes(u.protocol);
     if(!allowed)receipt.blockedExternal.push(u.origin);
@@ -133,8 +145,8 @@ try {
  const originalBody=await read();
  let taskId;
  const task=async()=> (await read()).payload.tasks.find(t=>t.id===taskId);
- const openExisting=async(p=a)=>{
-   const row=`[...document.querySelectorAll('.selected-task-list-panel tbody tr')].find(n=>n.textContent.includes(${JSON.stringify(fixtureLabel)}))`;
+ const openExisting=async(p=a,label=fixtureLabel)=>{
+   const row=`[...document.querySelectorAll('.selected-task-list-panel tbody tr')].find(n=>n.textContent.includes(${JSON.stringify(label)}))`;
    await until(()=>p.eval(`Boolean(${row})`),'existing ordinary task row');
    receipt.rowButtons=await p.eval(`[...(${row}).querySelectorAll('button')].map(n=>n.innerText.trim())`);
    await p.activate(`[...(${row}).querySelectorAll('button')].find(n=>/^(更新|編輯|更新狀態.*)$/.test(n.innerText.trim()))`);
@@ -142,6 +154,30 @@ try {
  };
  const addStatus=async(text,p=a)=>{await p.fill("document.querySelector('.quick-status-bar textarea')",text);await p.click('加入狀態紀錄');await until(()=>p.eval(`document.querySelector('.status-history')?.textContent.includes(${JSON.stringify(text)})`),'staged status');};
  const saved=async(p=a)=>{await until(()=>p.eval(`!${taskDialog}`),'update ACK closes original editor');await until(()=>p.eval("Boolean(document.querySelector('.save-status-strip.saved'))"),'saved strip');};
+ await check('operator-close-preserves-former-contacts-and-closed-twin',async()=>{
+   const p=await makePage('qa-operator',(await call('Target.createBrowserContext')).browserContextId);
+   await login(p);await p.click('待辦總表');await p.click('清除篩選');await openExisting(p,formerLabel);
+   const before=(await read()).payload,find=d=>d.tasks.find(t=>t.id==='qa-unrelated-task');
+   assert.deepEqual(find(before).ownerUserIds,['qa-former','qa-operator','qa-marine']);
+   assert.equal(await p.eval(`document.querySelector('.edit-modal .meeting-people-picker').textContent.includes('QA FORMER')`),false);
+   const start=receipt.network.length;
+   await p.click('標記結案');await until(()=>receipt.dialogs?.some(d=>d.type==='prompt'),'cancel completion');
+   assert.equal((await read()).payload.tasks.find(t=>t.id===find(before).id).isClosed,false);
+   acceptCompletion=true;await p.click('標記結案');await until(async()=>(await p.text()).includes('重新開啟'),'accepted completion');acceptCompletion=false;
+   assert.equal(receipt.network.slice(start).filter(r=>r.rpc===patchRpc).length,0);
+   await p.click('保存變更');
+   await until(async()=>await p.saved()||receipt.dialogs?.some(d=>d.type==='alert'),'close result');
+   assert.deepEqual(receipt.dialogs.filter(d=>d.type==='alert'),[]);
+   const after=(await read()).payload,t=find(after);
+   assert.ok(t.isClosed);assert.equal(t.closedBy,p.actor);assert.equal(t.closedDate,completion);
+   for(const key of ['ownerUserIds','vesselResponsibilities','statusLogs'])assert.deepEqual(t[key],find(before)[key],key);
+   assert.deepEqual(after.tasks.filter(x=>x.id!==t.id),before.tasks.filter(x=>x.id!==t.id));
+   assert.ok(!after.notifications.some(n=>n.userId==='qa-former'));
+   assert.ok(after.notifications.some(n=>n.taskId===t.id&&n.userId==='qa-marine'));
+   assert.ok(after.auditLogs.some(l=>l.entityId===t.id&&l.actorId===p.actor));
+   assert.equal(receipt.network.slice(start).filter(r=>r.rpc===patchRpc).length,1);
+   await call('Target.disposeBrowserContext',{browserContextId:p.context});await a.sync();
+ });
  await check('healthy-existing-ordinary-task-update-exact-native-readback',async()=>{
    await create(a,'qa-v1');await content(a,fixtureLabel);await a.click('保存並關閉');await saved();
    const created=(await read()).payload.tasks.filter(t=>t.description.includes(fixtureLabel));assert.equal(created.length,1);taskId=created[0].id;

@@ -33,7 +33,7 @@ try {
   assert.equal(data.tasks.length, 1);
   assert.deepEqual(data.settings.departments, ['航務']);
   assert.deepEqual(data.settings.priorities, ['急', '高', '中', '低']);
-  assert.deepEqual(data.settings.vesselStatuses, ['loading', 'unloading', 'to load', 'to unload', 'waiting order', 'drydock/repiar']);
+  assert.deepEqual(data.settings.vesselStatuses, ['loading', 'unloading', 'to load', 'to unload', 'waiting order', 'drydock/repiar', 'bunker']);
   assert.deepEqual(data.vessels[0].note.statusList, ['loading']);
   assert.deepEqual(data.users[0].managedVesselIds, [], 'Owner／管理員不分管具體船舶');
   assert.deepEqual(data.vessels[0].assignedUserIds, [], '船舶分管名單不得保留管理層帳號');

@@ -17,6 +17,7 @@ try {
   const { validateBatchTaskSelection } = await server.ssrLoadModule('/src/batchTaskActions.ts');
   const { taskVesselLabel, taskShipTypeLabel } = await server.ssrLoadModule('/src/taskVesselScope.ts');
   const { isEligibleTaskOwner } = await server.ssrLoadModule('/src/permissions.ts');
+  const { taskContactsValidForSave } = await server.ssrLoadModule('/src/vesselManagerHandover.ts');
   const { buildTaskNotificationsForVessels, buildTaskScopeChangeNotifications } = await server.ssrLoadModule('/src/taskWorkflow.ts');
   const { repairPendingCompanyLevelNotificationOverflow } = await server.ssrLoadModule('/src/notificationCompaction.ts');
   const { meetingTaskLinkIsValidForMutation } = await server.ssrLoadModule('/src/meetingTaskWorkflow.ts');
@@ -58,7 +59,7 @@ try {
   assert.match(batchCompleteSource,/task\.updatedAt!==expectedUpdatedAtById\.get\(task\.id\)/,'批量完成需逐筆CAS updatedAt');
   assert.ok(app.includes('vessels.length!==taskVesselIds(liveTask).length'),'單筆刪除需拒絕含缺失船舶的部分解析範圍');
   assert.match(app, /previousVessels[\s\S]*必須同時具備原涉船與新涉船範圍權限/, '单笔事项更新需同时验证原范围与新范围');
-  assert.match(app, /savedScopeVessels[\s\S]*saved\.ownerUserIds\.some[\s\S]*isEligibleTaskOwner/, '保存端需按最终实际涉船范围重新验证全部负责人资格');
+  assert.ok(app.includes('if(!taskContactsValidForSave(prev,creating?undefined:previous,saved.ownerUserIds,savedScopeVessels))'), '保存端需按最終實際涉船範圍驗證全部負責人，新增時不得借用舊名單');
   assert.match(batchCompleteSource, /liveSelectedTasks\.flatMap[\s\S]*ownerUserIds:task\.ownerUserIds\.filter[\s\S]*'task_updated'/, '批量完成通知需过滤無完整涉船權限的負責人');
   assert.match(app, /liveSelection\.tasks\.flatMap[\s\S]*ownerUserIds:task\.ownerUserIds\.filter[\s\S]*internalControlDeletion\?'internal_control_cancelled':'task_deleted'/, '批量删除通知需按最终取消范围过滤负责人并保留专用通知');
   assert.match(modal, /visibleVessels/, '事项编辑器只能使用授权船舶资料显示范围');
@@ -71,6 +72,25 @@ try {
   ];
   assert.equal(isEligibleTaskOwner(undefined, users[0], [vessels[0]]), true);
   assert.equal(isEligibleTaskOwner(undefined, users[0], vessels), false, '部分船舶授权者不得成为多船负责人');
+  const contacts = {users:[...users,
+    {...users[0],id:'all',managedVesselIds:['v1','v2']},
+    {...users[0],id:'former',isActive:false},
+    {...users[0],id:'ship',role:'vessel',isActive:false},
+  ]};
+  const prior = {...cross,ownerUserIds:['former','all']};
+  const valid = (previous, ids, scope=vessels) => taskContactsValidForSave(contacts,previous,ids,scope);
+  assert.equal(valid(undefined,['all']),true);
+  assert.equal(valid(prior,['all','old']),false,'部分船舶權限不得新增為跨船窗口');
+  assert.equal(valid(prior,prior.ownerUserIds),true,'同一舊案允許保留原名單');
+  assert.equal(valid(prior,['all']),true,'可移除停用窗口');
+  assert.equal(valid(undefined,prior.ownerUserIds),false,'新案不得沿用停用窗口');
+  assert.equal(valid({...prior,ownerUserIds:['all']},prior.ownerUserIds),false,'移除保存後不得加回');
+  assert.equal(valid(prior,[...prior.ownerUserIds,'former']),false,'不可重複新增停用窗口');
+  assert.equal(valid({...prior,vesselIds:['v1']},prior.ownerUserIds),false,'不可擴大停用窗口的船舶範圍');
+  for (const id of ['missing','ship']) assert.equal(valid({...prior,ownerUserIds:[id]},[id]),false);
+  const handedOver = {...prior,ownerUserIds:['old'],vesselResponsibilities:[{vesselId:'v2',managerUserIds:['next']}]};
+  assert.equal(valid(handedOver,['old']),true,'保留交接後的原聯絡人');
+  assert.equal(valid({...handedOver,vesselIds:['v1']},['old']),false,'交接不授予新船資格');
   const notices = buildTaskScopeChangeNotifications(
     users,
     { task:{ id:'t', description:'旧范围', isInternalControl:false, ownerUserIds:['old'] }, vessels:[vessels[0]] },

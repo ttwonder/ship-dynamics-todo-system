@@ -532,15 +532,17 @@ export function normalizeAppData(value: unknown): AppData | null {
       delete task.closedBy;
     }
     const canonicalVessel = normalized.vessels.find(vessel => vessel.id === task.vesselId);
-    const ownerUserIds = taskOwnerUserIdsWereProvided.get(task.id)
+    const explicitOwners = taskOwnerUserIdsWereProvided.get(task.id);
+    const ownerUserIds = explicitOwners
       ? task.ownerUserIds
       : canonicalVessel?.assignedUserIds || [];
     task.ownerUserIds = task.isClosed || task.vesselResponsibilities !== undefined || (canonicalVessel && !canonicalVessel.isActive) ? ownerUserIds : canonicalVessel
-      ? Array.from(new Set(ownerUserIds.filter(id => isEligibleTaskOwner(
-          normalized.settings.rolePermissions,
-          normalized.users.find(user => user.id === id),
-          [canonicalVessel],
-        ))))
+      ? Array.from(new Set(ownerUserIds.filter(id => {
+          const user = normalized.users.find(entry => entry.id === id);
+          // Reopening a legacy linked case must not discard a stored contact or invent one from defaults.
+          return (explicitOwners && user?.isActive === false && user.role !== 'vessel')
+            || isEligibleTaskOwner(normalized.settings.rolePermissions, user, [canonicalVessel]);
+        })))
       : [];
     let linked = normalized.internalControlCases.find(item => (
       item.id === task.internalControlCaseId
