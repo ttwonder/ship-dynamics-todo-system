@@ -115,6 +115,12 @@ try {
   delete legacy.tasks.find(t => t.id === linked.id).vesselResponsibilities;
   assert.deepEqual(normalizeAppData(legacy).tasks.find(t => t.id === linked.id).ownerUserIds, linked.ownerUserIds,
     'a reopened linked task without a handover must not lose its explicit historical contact on reload');
+  const returned = structuredClone(legacy);
+  Object.assign(returned.users.find(u=>u.id==='inactive-owner'),{role:'operator',isActive:true,managedVesselIds:[]});
+  const restored = normalizeAppData(returned);
+  assert.deepEqual(restored.tasks.find(t=>t.id===linked.id).ownerUserIds,linked.ownerUserIds,'reactivation must not rewrite linked contacts');
+  saveCase(restored,{isClosed:true,closedDate:'2026-07-25'},[...linked.ownerUserIds]);
+  assert.equal(restored.tasks.find(t=>t.id===linked.id).isClosed,true);
   saveCase(historical,{isClosed:true,closedDate:'2026-07-25'},[...linked.ownerUserIds]);
   const done = historical.tasks.find(t => t.id === linked.id);
   assert.equal(done.isClosed,true);

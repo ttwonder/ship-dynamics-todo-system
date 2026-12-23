@@ -1,4 +1,4 @@
-import { rebindReopenedVesselResponsibilities, canRetainVesselCommonContact, meetingHandoverVesselIds, retainedInactiveContact } from './vesselManagerHandover';
+import { rebindReopenedVesselResponsibilities, meetingHandoverVesselIds, retainedHistoricalContact } from './vesselManagerHandover';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { MeetingStatisticsEntry } from './PageStatistics';
 import type { Dispatch, SetStateAction } from 'react';
@@ -592,12 +592,12 @@ export default function TemporaryMeetingsPage({ loadMeetings, authorizationEpoch
         const person=prev.users.find(user=>user.id===userId);
         if(!person||person.role==='vessel')return false;
         if(!person.isActive){
-          if(!liveMeeting||!liveVesselIds.every(v=>liveMeeting.vessels.includes(v))||!retainedInactiveContact(person,liveMeeting[field],requestedDraft[field]))return false;
+          if(!liveMeeting||!liveVesselIds.every(v=>liveMeeting.vessels.includes(v))||!retainedHistoricalContact(person,liveMeeting[field],requestedDraft[field]))return false;
           return true;
         }
         if(field!=='responsibleUserIds'||!liveScopeVessels.length)return true;
         return isEligibleTaskOwner(prev.settings.rolePermissions,person,liveScopeVessels)
-          || (liveVesselIds.every(v=>previousContactScope.includes(v))&&canRetainVesselCommonContact(liveMeeting,userId,liveMeeting?.responsibleUserIds||[],person));
+          || (liveVesselIds.every(v=>previousContactScope.includes(v))&&retainedHistoricalContact(person,liveMeeting?.responsibleUserIds,requestedDraft[field]));
       });
       if(!validContacts('participantUserIds')){failure='與會人員已停用或不存在，請重新選擇';return prev;}
       if(!validContacts('trackingUserIds')){failure='追蹤窗口已停用或不存在，請重新選擇';return prev;}

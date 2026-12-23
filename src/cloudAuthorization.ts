@@ -571,6 +571,53 @@ export function assertActorAuthorizedForCloudBlockPatch(data:AppData,operations:
   }
 }
 
+// Normalization hides disabled people from vessel rosters. A user-only patch would
+// expose those stored links again after login. Reconcile just the returning IDs
+// in the same guarded batch, preserving other people and opaque vessel fields.
+export function alignReactivatedVesselLinks(base:AppData,next:AppData,raw:AppData,operations:CloudBlockPatchOperation[],actorId:string):void{
+  const returning=new Set<string>();
+  const changes:Extract<CloudBlockPatchOperation,{kind:'entity'}>[]=[];
+  for(const op of operations){
+    if(op.kind!=='entity'||op.collection!=='users'||op.value?.isActive!==true||
+       !base.users.some(u=>u.id===op.entityId&&!u.isActive))continue;
+    const account=next.users.find(u=>u.id===op.entityId);
+    if(!account?.isActive)throw new CloudPatchAuthorizationError('reactivation-user-changed');
+    returning.add(op.entityId);
+    // An old Owner's stored assignments can be hidden even on the user side.
+    changes.push({...op,value:{...op.value,managedVesselIds:[...account.managedVesselIds]}});
+  }
+  if(!returning.size)return;
+  for(const vessel of raw.vessels){
+    const assigned=Array.isArray(vessel.assignedUserIds)?vessel.assignedUserIds:[];
+    const delegates=Array.isArray(vessel.delegateManagers)?vessel.delegateManagers:[];
+    const desired=next.vessels.find(v=>v.id===vessel.id);
+    const primary=desired?.assignedUserIds.filter(id=>returning.has(id))??[];
+    const delegated=desired?.delegateManagers.filter(d=>returning.has(d.userId))??[];
+    const syncPrimary=primary.length>0||assigned.some(id=>returning.has(id));
+    const syncDelegates=delegated.length>0||delegates.some(d=>returning.has(d?.userId));
+    if(!syncPrimary&&!syncDelegates)continue;
+    const before=base.vessels.find(v=>v.id===vessel.id);
+    if(!before||!desired)throw new CloudPatchAuthorizationError('reactivation-vessel-changed');
+    const otherManagers=(v:typeof vessel)=>v.assignedUserIds.filter(id=>!returning.has(id));
+    const otherDelegates=(v:typeof vessel)=>v.delegateManagers.filter(d=>!returning.has(d.userId));
+    if(!equal(otherManagers(before),otherManagers(desired))||!equal(otherDelegates(before),otherDelegates(desired)))
+      throw new CloudPatchAuthorizationError('reactivation-roster-changed');
+    const existing=operations.find(op=>op.kind==='entity'&&op.collection==='vessels'&&op.entityId===vessel.id);
+    const expected={...vessel};
+    const value:Record<string,unknown>={...(existing?.kind==='entity'?existing.value:expected)};
+    if(syncPrimary)
+      value.assignedUserIds=[...assigned.filter(id=>!returning.has(id)),...primary];
+    if(syncDelegates)
+      value.delegateManagers=[...delegates.filter(d=>!returning.has(d?.userId)),...delegated];
+    changes.push({kind:'entity',collection:'vessels',entityId:vessel.id,expected,value});
+  }
+  assertActorAuthorizedForCloudBlockPatch(base,changes,actorId);
+  for(const change of changes){
+    const i=operations.findIndex(op=>op.kind==='entity'&&op.collection===change.collection&&op.entityId===change.entityId);
+    if(i===-1)operations.push(change);else operations[i]=change;
+  }
+}
+
 export function assertActorAuthorizedForAppDataChange(base:AppData,next:AppData,actorUserId:string,shore?:ShoreCommand):void{
   const operations=buildCloudBlockPatch(base,next,base);
   if(shore){

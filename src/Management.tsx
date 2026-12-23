@@ -4,7 +4,7 @@ import { getSupabaseConfig, type SupabaseConfig } from './cloud';
 import { isOwner, nowIso, roleLabel, sha256, uid } from './utils';
 import { hasPermission, normalizeRolePermissions, PERMISSION_KEYS, PERMISSION_LABELS } from './permissions';
 import { departmentAfterRoleChange } from './personWorkflow';
-import { vesselDisplayName } from './vesselDisplay';
+import { vesselDisplayName, vesselSelectionDisplayName } from './vesselDisplay';
 import { WEEKLY_ATTENTION_CATEGORY_MAP, isMeetingTaskSource, taskCategoriesOf } from './taskCategories';
 import { DEFAULT_EQUIPMENT_FAILURE_SUBCATEGORIES, sanitizeEquipmentFailureSubcategories } from './internalControlWorkflow';
 import { formatTaipeiDateTime } from './taipeiTime';
@@ -18,7 +18,7 @@ import { vesselParticularDraft, type VesselParticularDraft } from './vesselParti
 type Section = 'directory' | 'people' | 'vessels' | 'categories' | 'attention' | 'roles' | 'owner' | 'audit' | 'data' | 'downloads';
 type DirectoryKind = 'all' | 'user' | 'vessel';
 type UserDelegateVesselDraft = { vesselId: string; isActive: boolean };
-type UserDraft = Pick<UserAccount, 'department' | 'name' | 'username' | 'role' | 'isActive' | 'managedVesselIds'> & { password: string; delegateVessels: UserDelegateVesselDraft[] };
+type UserDraft = Pick<UserAccount, 'department' | 'name' | 'username' | 'role' | 'isActive' | 'managedVesselIds'> & { password: string; delegateVessels: UserDelegateVesselDraft[]; inactive?: { updatedAt: string; role: UserRole; previousShips: string[] } };
 type VesselDraft = Pick<Vessel, 'name' | 'shortName' | 'fullName' | 'shipType' | 'fleetCategory' | 'isActive' | 'assignedUserIds' | 'delegateManagers'> & VesselParticularDraft;
 
 type Props = {
@@ -37,9 +37,17 @@ const userDraft = (u?: UserAccount, department = '', vessels: Vessel[] = []): Us
   username: u.username,
   role: u.role,
   isActive: u.isActive,
-  managedVesselIds: [...(u.managedVesselIds || [])],
+  // Former assignments are reference only. The inactive account stays inactive until the confirmed save.
+  inactive: u.isActive ? undefined : {
+    updatedAt: u.updatedAt, role: u.role,
+    previousShips: (u.managedVesselIds || []).map(id => {
+      const ship = vessels.find(v => v.id === id);
+      return ship ? vesselSelectionDisplayName(ship) + (ship.isActive ? '' : '（已停用）') : `${id}（已不存在）`;
+    }),
+  },
+  managedVesselIds: u.isActive ? [...(u.managedVesselIds || [])] : [],
   password: '',
-  delegateVessels: vessels.filter(vessel => vessel.delegateManagers?.some(delegate => delegate.userId === u.id)).map(vessel => ({ vesselId: vessel.id, isActive: Boolean(vessel.delegateManagers.find(delegate => delegate.userId === u.id)?.isActive) })),
+  delegateVessels: !u.isActive ? [] : vessels.filter(vessel => vessel.delegateManagers?.some(delegate => delegate.userId === u.id)).map(vessel => ({ vesselId: vessel.id, isActive: Boolean(vessel.delegateManagers.find(delegate => delegate.userId === u.id)?.isActive) })),
 } : { department, name: '', username: '', role: 'operator', isActive: true, managedVesselIds: [], password: '', delegateVessels: [] };
 const vesselDraft = (v?: Vessel): VesselDraft => v ? {
   name: v.name,
@@ -74,6 +82,8 @@ export default function ManagementView({ data, currentUser, commit, captureCommi
   const [section, setSection] = useState<Section>('directory');
   const [query, setQuery] = useState('');
   const [departmentFilter, setDepartmentFilter] = useState('all');
+  const [showInactivePeople, setShowInactivePeople] = useState(false);
+  const restoring = useRef(new Set<string>());
   const [showInactiveVessels, setShowInactiveVessels] = useState(false);
   const [directoryKind, setDirectoryKind] = useState<DirectoryKind>('all');
   const [directorySelection, setDirectorySelection] = useState(() => `user:${currentUser.id}`);
@@ -144,11 +154,12 @@ export default function ManagementView({ data, currentUser, commit, captureCommi
   };
   const selectUser = (id: string) => {
     const user = data.users.find(u => u.id === id);
-    if (!user) return false;
+    if (!user || (!owner && user.role === 'owner') || (!canManageUsers && user.id !== currentUser.id)) return false;
     if (!creatingUser && id === selectedUserId) return true;
     if (!allowDiscard(person.isDirty())) return false;
     setCreatingUser(false);
     setSelectedUserId(id);
+    setSaveNotice('');
     person.initialize(userDraft(user, '', data.vessels));
     setAssignmentQuery('');
     return true;
@@ -182,16 +193,37 @@ export default function ManagementView({ data, currentUser, commit, captureCommi
     ship.initialize(vesselDraft());
   };
 
+  const toggleInactivePeople = (show: boolean) => {
+    if (!show && !creatingUser && !personDraft.isActive && !selectUser(currentUser.id)) return;
+    if (!show && !activeUsers.some(u => (owner || u.role !== 'owner') && u.department === departmentFilter)) setDepartmentFilter('all');
+    setShowInactivePeople(show);
+  };
+
   const savePerson = async () => {
+    if (creatingUser || personDraft.isActive) return submitPerson();
+    if (restoring.current.has(selectedUserId)) return;
+    restoring.current.add(selectedUserId);
+    try { await submitPerson(); } finally { restoring.current.delete(selectedUserId); }
+  };
+  const submitPerson = async () => {
     const continuation=capturePerson(), transaction=captureCommitContext();
     const targetUser = data.users.find(u => u.id === (creatingUser ? newUserId.current : selectedUserId));
     if (!owner && (targetUser?.role === 'owner' || personDraft.role === 'owner')) return alert('管理員不可建立或修改 Owner 帳號');
+    const reactivate = !creatingUser && !personDraft.isActive;
+    const stale = '人員或船舶資料已變更，請同步最新後重新選擇並核對';
+    if (!creatingUser && (!targetUser || targetUser.isActive !== personDraft.isActive)) return alert(stale);
+    if (reactivate) {
+      if (!canManageUsers || selectedUserId === currentUser.id) return alert('無權重新啟用此帳號');
+      if (!targetUser || !personDraft.inactive || personDraft.inactive.updatedAt !== targetUser.updatedAt || personDraft.inactive.role !== targetUser.role) return alert(stale);
+      if ((personDraft.role === 'vessel') !== (targetUser.role === 'vessel')) return alert('重新啟用時不可互換船舶帳戶與岸端人員');
+      if (!personDraft.password.trim() && /^0{64}$/.test(targetUser.passwordHash)) return alert('原密碼資料無效，請設定新密碼再啟用');
+    }
     if (!personDraft.name.trim() || !personDraft.username.trim()) return alert('請填寫姓名與用戶名');
     if (personDraft.role === 'vessel' && personDraft.managedVesselIds.length !== 1) return alert('船舶帳戶必須且只能綁定一艘船舶');
     const personnelDepartments = data.settings.departments.map(department => department.trim()).filter(department => department && department !== '船舶帳戶');
     const normalizedDepartment = personDraft.role === 'vessel' ? '船舶帳戶' : personDraft.department.trim();
     if (personDraft.role !== 'vessel' && (!normalizedDepartment || normalizedDepartment === '船舶帳戶' || !personnelDepartments.includes(normalizedDepartment))) return alert('請為人員角色選擇有效部門');
-    if ((creatingUser || targetUser?.role !== personDraft.role) && (personDraft.role === 'owner' || personDraft.role === 'admin') && !personDraft.password.trim() && !targetUser?.passwordHash) return alert('請為 Owner／管理員設定密碼');
+    if ((reactivate || creatingUser || targetUser?.role !== personDraft.role) && (personDraft.role === 'owner' || personDraft.role === 'admin') && !personDraft.password.trim() && !targetUser?.passwordHash) return alert('請為 Owner／管理員設定密碼');
     const duplicate = data.users.some(u => u.id !== (creatingUser ? newUserId.current : selectedUserId) && u.username.trim().toLowerCase() === personDraft.username.trim().toLowerCase());
     if (duplicate) return alert('用戶名已存在');
     if (!owner && !canManageUsers) {
@@ -214,20 +246,45 @@ export default function ManagementView({ data, currentUser, commit, captureCommi
     const selected = targetUser;
     if (!creatingUser && !selected) return;
     if (owner && selected?.id === currentUser.id && personDraft.role !== 'owner') return alert('目前登入的 Owner 不可降級自己');
-    const passwordRequired = personDraft.role === 'owner' || personDraft.role === 'admin';
-    const passwordHash = personDraft.password ? await sha256(personDraft.password) : selected?.passwordHash || '';
     const managedIds = personDraft.role === 'owner' ? [] : data.vessels.filter(v => personDraft.managedVesselIds.includes(v.id)).map(v => v.id);
-    const delegateVessels = canManageVesselAssignments({ role: personDraft.role, isActive: personDraft.isActive })
+    const delegateVessels = canManageVesselAssignments({ role: personDraft.role, isActive: reactivate || personDraft.isActive })
       ? data.vessels.filter(v => !managedIds.includes(v.id) && personDraft.delegateVessels.some(delegate => delegate.vesselId === v.id)).map(v => ({ vesselId: v.id, isActive: Boolean(personDraft.delegateVessels.find(delegate => delegate.vesselId === v.id)?.isActive) }))
       : [];
-    if(!transaction()||!continuation.sameEditor())return;
+    const scope = (source: AppData) => {
+      const shipName = (vesselId: string) => {
+        const ship = source.vessels.find(v => v.id === vesselId && v.isActive);
+        if (!ship) throw new Error(stale);
+        return vesselSelectionDisplayName(ship);
+      };
+      const allShips = personDraft.role === 'admin' || hasPermission(source.settings.rolePermissions, personDraft, 'viewAllVessels');
+      const managed = managedIds.map(shipName).join('、') || '無';
+      const delegates = delegateVessels.map(v => `${shipName(v.vesselId)}（${v.isActive ? '激活' : '未激活'}）`).join('、') || '無';
+      return `角色：${roleLabel(personDraft.role)}${allShips ? '（全船可見）' : ''}\n經管：${managed}\n代管：${delegates}`;
+    };
+    let confirmedScope = '';
+    if (reactivate) {
+      const requested = [...personDraft.managedVesselIds, ...personDraft.delegateVessels.map(v => v.vesselId)];
+      if (requested.length !== managedIds.length + delegateVessels.length || requested.some(id => !activeVessels.some(v => v.id === id))) return alert(stale);
+      confirmedScope = scope(data);
+      const login = personDraft.password ? '設定新密碼' : selected?.passwordHash ? '沿用原密碼' : '無密碼登入';
+      if (!window.confirm(`確認重新啟用「${personDraft.name.trim()}」（${personDraft.username.trim()}）？\n${confirmedScope}\n登入：${login}\n只採用本次選擇，不取代現任經管人。原有未結工作依權限顯示。`)) return;
+    }
+    const passwordHash = personDraft.password ? await sha256(personDraft.password) : selected?.passwordHash || '';
+    if(!transaction()||!continuation.sameEditor()||(reactivate&&!continuation.unchanged()))return;
     const saved=await commit(d => {
       let user = d.users.find(u => u.id === id);
+      if (!creatingUser && (!user || user.isActive !== personDraft.isActive)) throw new Error(stale);
+      if (reactivate) {
+        const actor = d.users.find(u => u.id === currentUser.id && u.isActive);
+        if (!actor || !hasPermission(d.settings.rolePermissions, actor, 'manageUsers') || actor.role !== currentUser.role ||
+            !user || !selected || user.updatedAt !== selected.updatedAt || user.role !== selected.role || user.passwordHash !== selected.passwordHash ||
+            confirmedScope !== scope(d) || d.users.some(u => u.id !== id && u.username.trim().toLowerCase() === personDraft.username.trim().toLowerCase())) throw new Error(stale);
+      }
       if (!user) {
         user = { id, createdAt: nowIso(), updatedAt: nowIso(), passwordHash, department: '', name: '', username: '', role: 'operator', isActive: true, managedVesselIds: [] };
         d.users.push(user);
       }
-      Object.assign(user, { department: normalizedDepartment, name: personDraft.name.trim(), username: personDraft.username.trim(), role: personDraft.role, isActive: personDraft.isActive, managedVesselIds: managedIds, passwordHash, updatedAt: nowIso() });
+      Object.assign(user, { department: normalizedDepartment, name: personDraft.name.trim(), username: personDraft.username.trim(), role: personDraft.role, isActive: reactivate || personDraft.isActive, managedVesselIds: managedIds, passwordHash, updatedAt: nowIso() });
       if (user.department && !d.settings.departments.includes(user.department)) d.settings.departments.push(user.department);
       d.vessels.forEach(v => {
         const assigned = personDraft.role !== 'vessel' && managedIds.includes(v.id);
@@ -236,20 +293,20 @@ export default function ManagementView({ data, currentUser, commit, captureCommi
         const delegate = delegateVessels.find(item => item.vesselId === v.id);
         if (!assigned && delegate) v.delegateManagers.push({ userId: id, isActive: delegate.isActive });
       });
-    }, creatingUser ? '新增人員' : '更新人員', 'user', id, personDraft.name.trim(), transaction);
+    }, creatingUser ? '新增人員' : reactivate ? '重新啟用人員' : '更新人員', 'user', id, personDraft.name.trim(), transaction);
     if(!saved||!continuation.unchanged())return;
     continuation.clean();
-    person.refresh({ ...personDraft, password: '' });
+    person.refresh({ ...personDraft, isActive: true, inactive: undefined, password: '' });
     setCreatingUser(false);
     setSelectedUserId(id);
-    setSaveNotice(`✓ ${creatingUser ? '人員已建立' : '人員資料已保存'}`);
+    setSaveNotice(`✓ ${creatingUser ? '人員已建立' : reactivate ? '人員已重新啟用' : '人員資料已保存'}`);
   };
 
   const clearPersonPassword = async () => {
     const continuation=capturePerson(), transaction=captureCommitContext();
     if (!canManageUsers || !selectedUserId || selectedUserId === currentUser.id) return alert('只有 Owner／管理員可以清除其他人員的密碼');
     const target = data.users.find(user => user.id === selectedUserId);
-    if (!target || target.role === 'owner' || target.role === 'admin') return alert('Owner／管理員不可清除密碼');
+    if (!target || !target.isActive || target.role === 'owner' || target.role === 'admin') return alert('Owner／管理員不可清除密碼');
     if (!window.confirm(`清除「${target.name}」的登入密碼後，該人員可無密碼登入。是否繼續？`)) return;
     const saved=await commit(draft => { const user = draft.users.find(item => item.id === selectedUserId); if (user) { user.passwordHash = ''; user.updatedAt = nowIso(); } }, '清除人員密碼', 'user', selectedUserId, `${target.name} 改為無密碼登入`, transaction);
     if(!saved||!continuation.unchanged())return;
@@ -264,7 +321,7 @@ export default function ManagementView({ data, currentUser, commit, captureCommi
     if (selectedUserId === currentUser.id) return alert('不可停用目前登入的 Owner');
     const target = data.users.find(u => u.id === selectedUserId);
     if (!owner && target?.role === 'owner') return alert('管理員不可停用 Owner');
-    if (!target || !confirm(`確定停用「${target.name}」？`)) return;
+    if (!target?.isActive || !confirm(`確定停用「${target.name}」？`)) return;
     if (!allowDiscard(person.isDirty())) return;
     setSaveNotice('');
     if(!transaction()||!continuation.sameEditor())return;
@@ -275,7 +332,7 @@ export default function ManagementView({ data, currentUser, commit, captureCommi
     }, '停用人員', 'user', selectedUserId, target.name, transaction);
     if(!saved||!continuation.unchanged())return;
     continuation.clean();
-    const next = activeUsers.find(u => u.id !== selectedUserId);
+    const next = activeUsers.find(u => u.id !== selectedUserId && (owner || u.role !== 'owner'));
     if (next) selectUser(next.id);
   };
 
@@ -352,8 +409,10 @@ export default function ManagementView({ data, currentUser, commit, captureCommi
     const vessels = activeVessels.map(v => { const count = managerNames(activeUsers, v.assignedUserIds).length; return { key: `vessel:${v.id}`, kind: 'vessel' as const, title: vesselDisplayName(v), subtitle: v.shipType || '未填船型', meta: count ? `${count} 人` : '0 人' }; });
     return [...users, ...vessels].filter(item => (directoryKind === 'all' || item.kind === directoryKind) && (!q || `${item.title} ${item.subtitle} ${item.meta}`.toLowerCase().includes(q)));
   }, [activeUsers, activeVessels, directoryKind, query]);
-  const personDepartments = Array.from(new Set(activeUsers.map(user => user.department).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'zh-TW'));
-  const filteredPeople = activeUsers.filter(u => canManageUsers ? (owner || u.role !== 'owner') : u.id === currentUser.id).filter(u => departmentFilter === 'all' || u.department === departmentFilter).filter(u => !query.trim() || `${u.name} ${u.department} ${u.username} ${roleLabel(u.role)}`.toLowerCase().includes(query.trim().toLowerCase()));
+  const people = data.users.filter(u => (u.isActive || (canManageUsers && showInactivePeople)) &&
+    (canManageUsers ? owner || u.role !== 'owner' : u.id === currentUser.id));
+  const personDepartments = Array.from(new Set(people.map(user => user.department).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'zh-TW'));
+  const filteredPeople = people.filter(u => departmentFilter === 'all' || u.department === departmentFilter).filter(u => !query.trim() || `${u.name} ${u.department} ${u.username} ${roleLabel(u.role)}`.toLowerCase().includes(query.trim().toLowerCase()));
   const filteredVessels = data.vessels.filter(v => showInactiveVessels || v.isActive).filter(v => !query.trim() || `${v.name} ${v.shortName} ${v.fullName} ${v.shipType}`.toLowerCase().includes(query.trim().toLowerCase()));
   const selectedDirectory = directoryItems.find(item => item.key === directorySelection) || directoryItems[0];
   const selectedAudit = data.auditLogs.find(log => log.id === auditId) || data.auditLogs[0];
@@ -389,7 +448,10 @@ export default function ManagementView({ data, currentUser, commit, captureCommi
       </>}
 
       {section === 'people' && <>
-        <div className="management-master"><MasterHeader title={canManageUsers ? '人員' : '我的帳號'} count={filteredPeople.length} query={query} setQuery={setQuery} action={canManageUsers ? { label: '＋ 新增', onClick: startNewUser } : undefined}/>{canManageUsers && <label className="management-department-filter"><span>人員部門篩選</span><select aria-label="人員部門篩選" value={departmentFilter} onChange={event => setDepartmentFilter(event.target.value)}><option value="all">全部部門</option>{personDepartments.map(department => <option key={department} value={department}>{department}</option>)}</select></label>}<div className="management-list">{filteredPeople.map(u => <button key={u.id} className={`management-list-item ${!creatingUser && selectedUserId === u.id ? 'active' : ''}`} onClick={() => selectUser(u.id)}><span className="management-avatar">{u.name.slice(0, 1)}</span><span><b>{u.name}</b><small>{u.department}｜{(u.managedVesselIds || []).length} 艘船</small></span><em className={`role-${u.role}`}>{roleLabel(u.role)}</em></button>)}</div></div>
+        <div className="management-master"><MasterHeader title={canManageUsers ? '人員' : '我的帳號'} count={filteredPeople.length} query={query} setQuery={setQuery} action={canManageUsers ? { label: '＋ 新增', onClick: startNewUser } : undefined}/>
+          {canManageUsers && <label className="management-department-filter"><span>人員部門篩選</span><select aria-label="人員部門篩選" value={departmentFilter} onChange={event => setDepartmentFilter(event.target.value)}><option value="all">全部部門</option>{personDepartments.map(department => <option key={department} value={department}>{department}</option>)}</select></label>}
+          {canManageUsers && <label className="management-department-filter"><input type="checkbox" checked={showInactivePeople} onChange={e => toggleInactivePeople(e.target.checked)}/>顯示停用人員</label>}
+          <div className="management-list">{filteredPeople.map(u => <button key={u.id} className={`management-list-item ${!creatingUser && selectedUserId === u.id ? 'active' : ''}`} onClick={() => selectUser(u.id)}><span className="management-avatar">{u.name.slice(0, 1)}</span><span><b>{u.name}</b><small>{u.department}｜{u.isActive ? `${(u.managedVesselIds || []).length} 艘船` : '已停用'}</small></span><em className={`role-${u.role}`}>{roleLabel(u.role)}</em></button>)}</div></div>
         <div className="management-detail"><PersonEditor draft={personDraft} setDraft={next=>{setSaveNotice('');setPersonDraft(next);}} creating={creatingUser} owner={owner} manager={canManageUsers} currentUser={currentUser} selectedUserId={selectedUserId} departments={data.settings.departments} vessels={activeVessels} assignmentQuery={assignmentQuery} setAssignmentQuery={setAssignmentQuery} onSave={savePerson} onDisable={disablePerson} onClearPassword={clearPersonPassword}/></div>
       </>}
 
@@ -444,7 +506,7 @@ export function PersonEditor({ draft, setDraft, creating, owner, manager, curren
   const visibleDelegateVessels = vessels.filter(v => !draft.managedVesselIds.includes(v.id)).filter(v => !assignmentQuery.trim() || `${v.shortName} ${v.fullName} ${v.name}`.toLowerCase().includes(assignmentQuery.trim().toLowerCase()));
   const departmentChoices = Array.from(new Set([draft.department, ...departments])).filter(department => department && department !== '船舶帳戶');
   const passwordRequired = draft.role === 'owner' || draft.role === 'admin';
-  const canClearPassword = !creating && manager && selectedUserId !== currentUser.id && draft.role !== 'owner' && draft.role !== 'admin';
+  const canClearPassword = !creating && manager && selectedUserId !== currentUser.id && draft.role !== 'owner' && draft.role !== 'admin' && draft.isActive;
   const selectedDelegateVesselNames = draft.delegateVessels.map(delegate => {
     const vessel = vessels.find(item => item.id === delegate.vesselId);
     return vessel ? `${vesselDisplayName(vessel)}（${delegate.isActive ? '激活' : '未激活'}）` : '';
@@ -460,7 +522,13 @@ export function PersonEditor({ draft, setDraft, creating, owner, manager, curren
   const togglePersonDelegateVesselActive = (id:string) => setDraft(prev => ({ ...prev, delegateVessels: prev.delegateVessels.map(delegate => delegate.vesselId === id ? { ...delegate, isActive: !delegate.isActive } : delegate) }));
   const delegateVesselState = (id:string): UserDelegateVesselDraft | undefined => draft.delegateVessels.find(delegate => delegate.vesselId === id);
   const canDelegateVessels = manager && draft.role !== 'owner' && draft.role !== 'vessel';
-  return <div className="management-editor"><EditorHeading title={creating ? '新增人員' : draft.name || '人員設定'} subtitle={creating ? '建立帳號、角色與經管船舶' : `${draft.department}｜${roleLabel(draft.role)}`} actions={<>{!creating && manager && selectedUserId !== currentUser.id && <button className="btn danger" onClick={onDisable}>停用</button>}<button className="btn primary" onClick={onSave}>{creating ? '建立人員' : '保存變更'}</button></>}/><div className="management-summary-grid"><Summary label="角色" value={roleLabel(draft.role)}/><Summary label="資料範圍" value={draft.role==='owner'?'全船隊':draft.role==='admin'?`全船可見｜經管 ${draft.managedVesselIds.length} 艘｜代管 ${draft.delegateVessels.length} 艘`:`經管 ${draft.managedVesselIds.length} 艘｜代管 ${draft.delegateVessels.length} 艘`}/><Summary label="帳號狀態" value={draft.isActive ? '啟用' : '停用'}/></div><EditorSection title="基本資料與角色"><div className="management-form"><label>姓名<input disabled={!manager && selectedUserId !== currentUser.id} value={draft.name} onChange={e => setDraft(prev => ({...prev,name:e.target.value}))}/></label><label>用戶名<input disabled={!manager && selectedUserId !== currentUser.id} value={draft.username} onChange={e => setDraft(prev => ({...prev,username:e.target.value}))}/></label><label>部門<select aria-label="人員部門" disabled={!manager || draft.role === 'vessel'} value={draft.role === 'vessel' ? '船舶帳戶' : draft.department} onChange={e => setDraft(prev => ({...prev,department:e.target.value}))}>{draft.role === 'vessel' ? <option value="船舶帳戶">船舶帳戶</option> : departmentChoices.map(department => <option key={department} value={department}>{department}</option>)}</select></label><label>角色<select disabled={!manager || selectedUserId === currentUser.id} value={draft.role} onChange={e => setDraft(prev => { const role = e.target.value as UserRole; return {...prev,role,department:departmentAfterRoleChange(prev.department,role,departments),managedVesselIds:role==='owner'?[]:role==='vessel'?prev.managedVesselIds.slice(0,1):prev.managedVesselIds,delegateVessels:role==='owner'||role==='vessel'?[]:prev.delegateVessels}; })}><option value="operator">操作員</option><option value="vessel">船舶帳戶</option>{manager&&<option value="admin">管理員</option>}{owner&&<option value="owner">Owner</option>}</select></label></div></EditorSection>{manager && draft.role !== 'owner' && <EditorSection title="經管船舶"><AssignmentPicker query={assignmentQuery} setQuery={setAssignmentQuery} count={draft.managedVesselIds.length} onAll={() => setDraft(prev => { const managedVesselIds = prev.role==='vessel'?vessels.slice(0,1).map(v=>v.id):vessels.map(v=>v.id); return {...prev,managedVesselIds,delegateVessels:prev.delegateVessels.filter(delegate=>!managedVesselIds.includes(delegate.vesselId))}; })} onClear={() => setDraft(prev => ({...prev,managedVesselIds:[]}))}>{visibleAssignments.map(v => <label key={v.id} className={draft.managedVesselIds.includes(v.id) ? 'selected' : ''}><input type="checkbox" checked={draft.managedVesselIds.includes(v.id)} onChange={() => toggle(v.id)}/><span>{vesselDisplayName(v)}</span><small>{v.shipType || '未填船型'}</small></label>)}</AssignmentPicker></EditorSection>}{canDelegateVessels && <EditorSection title="代管船舶"><AssignmentPicker query={assignmentQuery} setQuery={setAssignmentQuery} count={draft.delegateVessels.length} selectedNames={selectedDelegateVesselNames} onAll={() => setDraft(prev => ({...prev,delegateVessels:visibleDelegateVessels.map(v=>({vesselId:v.id,isActive:prev.delegateVessels.find(delegate=>delegate.vesselId===v.id)?.isActive ?? false}))}))} onClear={() => setDraft(prev => ({...prev,delegateVessels:[]}))}>{visibleDelegateVessels.map(v => { const delegate = delegateVesselState(v.id); return <div key={v.id} className={`delegate-manager-option ${delegate ? 'selected' : ''}`}><label><input type="checkbox" checked={Boolean(delegate)} onChange={() => togglePersonDelegateVessel(v.id)}/><span>{vesselDisplayName(v)}</span></label>{delegate && <button type="button" className={`delegate-manager-toggle ${delegate.isActive ? 'active' : 'inactive'}`} aria-label={`${vesselDisplayName(v)}｜${delegate.isActive ? '已激活；點擊切換為未激活' : '未激活；點擊切換為激活'}`} title={`${vesselDisplayName(v)}｜${delegate.isActive ? '已激活；點擊切換為未激活' : '未激活；點擊切換為激活'}`} onClick={() => togglePersonDelegateVesselActive(v.id)}><span className="delegate-state-dot" aria-hidden="true"/></button>}</div>; })}</AssignmentPicker></EditorSection>}<EditorSection title="密碼"><div className="management-password"><div><b>{creating ? passwordRequired ? '初始密碼（必填）' : '個人密碼（選填）' : owner&&selectedUserId!==currentUser.id ? 'Owner 重設密碼' : passwordRequired ? '重設密碼' : '個人密碼（選填）'}</b><small>{passwordRequired ? 'Owner／管理員登入必須使用密碼' : '個人密碼選填；未設定時可無密碼登入'}</small></div><input disabled={!creating&&selectedUserId!==currentUser.id&&!manager} type="password" value={draft.password} placeholder={creating ? passwordRequired ? '請設定 Owner／管理員密碼' : '可留空；留空則無密碼登入' : passwordRequired ? '留空表示不變更；不會顯示原密碼' : '留空表示不變更；設定後下次需輸入密碼'} onChange={e => setDraft(prev => ({...prev,password:e.target.value}))}/>{canClearPassword&&<button className="btn danger" onClick={onClearPassword}>清除密碼</button>}</div></EditorSection></div>;
+  return <div className="management-editor"><EditorHeading title={creating ? '新增人員' : draft.name || '人員設定'} subtitle={creating ? '建立帳號、角色與經管船舶' : `${draft.department}｜${roleLabel(draft.role)}`} actions={<>{!creating && draft.isActive && manager && selectedUserId !== currentUser.id && <button className="btn danger" onClick={onDisable}>停用</button>}<button className="btn primary" onClick={onSave}>{creating ? '建立人員' : draft.isActive ? '保存變更' : '重新啟用並保存'}</button></>}/>
+    {draft.inactive && <div className="management-department-filter"><span>已停用</span><span style={{overflowWrap:'anywhere'}}>原經管：{draft.inactive.previousShips.join('、') || '無'}。僅供核對，不自動恢復經管或代管。</span></div>}
+    <div className="management-summary-grid"><Summary label="角色" value={roleLabel(draft.role)}/><Summary label="資料範圍" value={draft.role==='owner'?'全船隊':draft.role==='admin'?`全船可見｜經管 ${draft.managedVesselIds.length} 艘｜代管 ${draft.delegateVessels.length} 艘`:`經管 ${draft.managedVesselIds.length} 艘｜代管 ${draft.delegateVessels.length} 艘`}/><Summary label="帳號狀態" value={draft.isActive ? '啟用' : '停用'}/></div>
+    <EditorSection title="基本資料與角色"><div className="management-form"><label>姓名<input disabled={!manager && selectedUserId !== currentUser.id} value={draft.name} onChange={e => setDraft(prev => ({...prev,name:e.target.value}))}/></label><label>用戶名<input disabled={!manager && selectedUserId !== currentUser.id} value={draft.username} onChange={e => setDraft(prev => ({...prev,username:e.target.value}))}/></label><label>部門<select aria-label="人員部門" disabled={!manager || draft.role === 'vessel'} value={draft.role === 'vessel' ? '船舶帳戶' : draft.department} onChange={e => setDraft(prev => ({...prev,department:e.target.value}))}>{draft.role === 'vessel' ? <option value="船舶帳戶">船舶帳戶</option> : departmentChoices.map(department => <option key={department} value={department}>{department}</option>)}</select></label><label>角色<select disabled={!manager || selectedUserId === currentUser.id || draft.inactive?.role === 'vessel'} value={draft.role} onChange={e => setDraft(prev => { const role = e.target.value as UserRole; return {...prev,role,department:departmentAfterRoleChange(prev.department,role,departments),managedVesselIds:role==='owner'?[]:role==='vessel'?prev.managedVesselIds.slice(0,1):prev.managedVesselIds,delegateVessels:role==='owner'||role==='vessel'?[]:prev.delegateVessels}; })}><option value="operator">操作員</option>{(!draft.inactive || draft.inactive.role === 'vessel') && <option value="vessel">船舶帳戶</option>}{manager&&<option value="admin">管理員</option>}{owner&&<option value="owner">Owner</option>}</select></label></div></EditorSection>
+    {manager && draft.role !== 'owner' && <EditorSection title="經管船舶"><AssignmentPicker query={assignmentQuery} setQuery={setAssignmentQuery} count={draft.managedVesselIds.length} onAll={() => setDraft(prev => { const managedVesselIds = prev.role==='vessel'?vessels.slice(0,1).map(v=>v.id):vessels.map(v=>v.id); return {...prev,managedVesselIds,delegateVessels:prev.delegateVessels.filter(delegate=>!managedVesselIds.includes(delegate.vesselId))}; })} onClear={() => setDraft(prev => ({...prev,managedVesselIds:[]}))}>{visibleAssignments.map(v => <label key={v.id} className={draft.managedVesselIds.includes(v.id) ? 'selected' : ''}><input type="checkbox" checked={draft.managedVesselIds.includes(v.id)} onChange={() => toggle(v.id)}/><span>{vesselDisplayName(v)}</span><small>{v.shipType || '未填船型'}</small></label>)}</AssignmentPicker></EditorSection>}
+    {canDelegateVessels && <EditorSection title="代管船舶"><AssignmentPicker query={assignmentQuery} setQuery={setAssignmentQuery} count={draft.delegateVessels.length} selectedNames={selectedDelegateVesselNames} onAll={() => setDraft(prev => ({...prev,delegateVessels:visibleDelegateVessels.map(v=>({vesselId:v.id,isActive:prev.delegateVessels.find(delegate=>delegate.vesselId===v.id)?.isActive ?? false}))}))} onClear={() => setDraft(prev => ({...prev,delegateVessels:[]}))}>{visibleDelegateVessels.map(v => { const delegate = delegateVesselState(v.id); return <div key={v.id} className={`delegate-manager-option ${delegate ? 'selected' : ''}`}><label><input type="checkbox" checked={Boolean(delegate)} onChange={() => togglePersonDelegateVessel(v.id)}/><span>{vesselDisplayName(v)}</span></label>{delegate && <button type="button" className={`delegate-manager-toggle ${delegate.isActive ? 'active' : 'inactive'}`} aria-label={`${vesselDisplayName(v)}｜${delegate.isActive ? '已激活；點擊切換為未激活' : '未激活；點擊切換為激活'}`} title={`${vesselDisplayName(v)}｜${delegate.isActive ? '已激活；點擊切換為未激活' : '未激活；點擊切換為激活'}`} onClick={() => togglePersonDelegateVesselActive(v.id)}><span className="delegate-state-dot" aria-hidden="true"/></button>}</div>; })}</AssignmentPicker></EditorSection>}
+    <EditorSection title="密碼"><div className="management-password"><div><b>{creating ? passwordRequired ? '初始密碼（必填）' : '個人密碼（選填）' : owner&&selectedUserId!==currentUser.id ? 'Owner 重設密碼' : passwordRequired ? '重設密碼' : '個人密碼（選填）'}</b><small>{passwordRequired ? 'Owner／管理員登入必須使用密碼' : '個人密碼選填；未設定時可無密碼登入'}</small></div><input disabled={!creating&&selectedUserId!==currentUser.id&&!manager} type="password" value={draft.password} placeholder={creating ? passwordRequired ? '請設定 Owner／管理員密碼' : '可留空；留空則無密碼登入' : passwordRequired ? '留空表示不變更；不會顯示原密碼' : '留空表示不變更；設定後下次需輸入密碼'} onChange={e => setDraft(prev => ({...prev,password:e.target.value}))}/>{canClearPassword&&<button className="btn danger" onClick={onClearPassword}>清除密碼</button>}</div></EditorSection></div>;
 }
 
 function VesselEditor({ draft, setDraft, creating, referenceSuggested, users, assignmentQuery, setAssignmentQuery, onSave, onDisable }: { draft:VesselDraft; setDraft:React.Dispatch<React.SetStateAction<VesselDraft>>; creating:boolean; referenceSuggested:boolean; users:UserAccount[]; assignmentQuery:string; setAssignmentQuery:(v:string)=>void; onSave:()=>void; onDisable:()=>void }) {

@@ -24,12 +24,19 @@ try{
  const fixture=()=>normalizeAppData({revision:1,updatedAt:'2026-09-10T00:00:00Z',users:[['owner','owner'],['target','operator'],['other','operator']].map(([id,role])=>({id,name:id,username:id,department:'Dept',role,isActive:true,managedVesselIds:[],passwordHash:'a'.repeat(64),createdAt:'2026-09-10T00:00:00Z',updatedAt:'2026-09-10T00:00:00Z'})),vessels:['v1','v2'].map(id=>({id,name:id,shortName:id,fullName:id,shipType:'type',fleetCategory:'tanker fleet',isActive:true,assignedUserIds:[],delegateManagers:[]})),tasks:[],meetings:[],internalControlCases:[],auditLogs:[],settings:{sitePasswordHash:'a'.repeat(64),departments:['Dept'],taskCategories:['A','B'],meetingTaskCategories:['M','N'],equipmentFailureSubcategories:['E','F'],taskCategorySchemaVersion:2,meetingTaskCategorySchemaVersion:2,equipmentFailureSubcategorySchemaVersion:1,rolePermissions:permissions.normalizeRolePermissions({})}});
  function setup(action){
   alerts=[];identity++;const data=fixture(),requests=[];const currentUser=data.users.find(u=>u.id===(action==='person-self'?'target':'owner'));
+  if(action==='person-reactivate')Object.assign(data.users[1],{isActive:false,managedVesselIds:['v1']});
   const privateTokens=new Set();
   const props={data,currentUser,onPrivateDraftChange:(token,dirty)=>{if(dirty)privateTokens.add(token);else privateTokens.delete(token);},captureCommitContext:()=>{const epoch=identity;return()=>identity===epoch;},onSaveSupabaseConfig:async()=>false,commit:(mutate,...args)=>{const d=deferred();requests.push({mutate,args,...d});return d.promise;}};
   const h=host(components.ManagementView,props);let child,invoke,edit,selection;
   const select=name=>{const n=flat(h.render()).find(n=>n.type==='button'&&n.props.className?.startsWith('management-list-item')&&text(n).includes(name));assert.ok(n,'select '+name);n.props.onClick();h.render();};
   if(action.startsWith('person')){
-   button(h,action==='person-self'?'♟我的帳號':'♟人員')();if(action==='person-create')node(h,'MasterHeader').props.action.onClick();else if(action!=='person-self')select('target');
+   button(h,action==='person-self'?'♟我的帳號':'♟人員')();
+   if(action==='person-reactivate'){
+    assert.ok(!flat(h.render()).some(n=>n.type==='button'&&text(n).includes('target')));
+    const toggle=flat(h.render()).find(n=>n.type==='label'&&text(n)==='顯示停用人員');assert.ok(toggle);
+    flat(toggle).find(n=>n.type==='input').props.onChange({target:{checked:true}});h.render();
+   }
+   if(action==='person-create')node(h,'MasterHeader').props.action.onClick();else if(action!=='person-self')select('target');
    const p=()=>node(h,'PersonEditor').props;
    if(action==='person-create')p().setDraft(d=>({...d,name:'new person',username:'new-user'}));else p().setDraft(d=>({...d,name:'saved person'}));
    invoke=()=>p()[action==='person-disable'?'onDisable':action==='person-clear'?'onClearPassword':'onSave']();
@@ -53,7 +60,24 @@ try{
   }
   return{h,privateTokens,requests,invoke,edit,selection,child,settle:async ok=>{const request=requests.at(-1);assert.ok(request);if(ok){const next=structuredClone(h.props.data);request.mutate(next);next.revision++;h.props.data=next;h.render();}request.resolve(ok);await tick();h.render();},notice:()=>flat(h.render()).some(n=>n.props?.className==='management-save-toast')||alerts.includes('進站密碼已更新')};
  }
- const actions=['person-self','person-create','person-update','person-clear','person-disable','vessel-create','vessel-update','vessel-disable','category-task','category-meeting','category-equipment','role-switch','site-password'];
+ await test('PERSON-return-confirm-ack',async()=>{
+  const f=setup('person-reactivate');const draft=f.child().draft;
+  assert.equal(draft.isActive,false);assert.deepEqual([...draft.managedVesselIds],[]);assert.equal(draft.delegateVessels.length,0);
+  const request=f.invoke();await tick();await f.invoke();assert.equal(f.requests.length,1);assert.equal(f.requests[0].args[0],'重新啟用人員');
+  assert.equal(f.child().draft.isActive,false);assert.equal(f.notice(),false);
+  await f.settle(true);await request;
+  const target=f.h.props.data.users.find(u=>u.id==='target');assert.equal(target.isActive,true);assert.equal(target.managedVesselIds.length,0);
+  assert.equal(f.child().draft.isActive,true);assert.equal(f.notice(),true);f.h.unmount();
+ });
+ for(const change of ['role','active','removed','inactive-ship'])await test('PERSON-return-stale-'+change,async()=>{
+  const f=setup('person-reactivate');f.child().setDraft(d=>({...d,managedVesselIds:['v2']}));
+  const request=f.invoke();await tick();const latest=structuredClone(f.h.props.data);
+  if(change==='role')latest.users[1].role='owner';if(change==='active')latest.users[1].isActive=true;
+  if(change==='removed')latest.users.splice(1,1);if(change==='inactive-ship')latest.vessels[1].isActive=false;
+  const before=structuredClone(latest);assert.throws(()=>f.requests[0].mutate(latest),/已變更/);assert.deepEqual(latest,before);
+  await f.settle(false);await request;assert.equal(f.notice(),false);assert.equal(f.child().draft.isActive,false);f.h.unmount();
+ });
+ const actions=['person-self','person-create','person-update','person-reactivate','person-clear','person-disable','vessel-create','vessel-update','vessel-disable','category-task','category-meeting','category-equipment','role-switch','site-password'];
  for(const action of actions){
   for(const mode of ['held','rejected','newer','clear','selection','identity'])await test('MGACK-CB-'+action+'-'+mode,async()=>{
    const f=setup(action),p=f.invoke();await tick();f.h.render();assert.equal(f.requests.length,1,'one original intent');assert.equal(f.notice(),false,'no early original success');const before=f.child();
@@ -72,7 +96,7 @@ try{
    f.h.unmount();
   });
  }
- for(const action of ['person-self','person-create','person-update','site-password'])for(const mode of ['selection','identity'])await test('MGACK-CB-HASH-'+action+'-'+mode,async()=>{
+ for(const action of ['person-self','person-create','person-update','person-reactivate','site-password'])for(const mode of ['selection','identity'])await test('MGACK-CB-HASH-'+action+'-'+mode,async()=>{
   const f=setup(action);if(action!=='site-password')f.child().setDraft(d=>({...d,password:'synthetic-hash-input'}));holdHash=true;const p=f.invoke();await tick();assert.ok(hashRelease);if(mode==='selection')f.selection();else identity++;hashRelease();holdHash=false;await p;assert.equal(f.requests.length,0);assert.equal(f.notice(),false);f.h.unmount();
  });
  for(const action of ['category-task','category-meeting','category-equipment'])await test('MGACK-CB-clean-category-refresh-'+action,async()=>{const f=setup(action),p=f.invoke();await tick();await f.settle(true);await p;const key=action==='category-task'?'taskCategories':action==='category-meeting'?'meetingTaskCategories':'equipmentFailureSubcategories';f.h.props.data={...f.h.props.data,revision:f.h.props.data.revision+1,settings:{...f.h.props.data.settings,[key]:['remote category','B']}};assert.equal(f.child().draft,'remote category','clean confirmed category still follows authoritative changes');});

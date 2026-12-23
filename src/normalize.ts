@@ -540,7 +540,7 @@ export function normalizeAppData(value: unknown): AppData | null {
       ? Array.from(new Set(ownerUserIds.filter(id => {
           const user = normalized.users.find(entry => entry.id === id);
           // Reopening a legacy linked case must not discard a stored contact or invent one from defaults.
-          return (explicitOwners && user?.isActive === false && user.role !== 'vessel')
+          return (explicitOwners && user && user.role !== 'vessel')
             || isEligibleTaskOwner(normalized.settings.rolePermissions, user, [canonicalVessel]);
         })))
       : [];

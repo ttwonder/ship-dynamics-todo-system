@@ -19,8 +19,16 @@ export function changedVesselTeams(before:AppData,after:AppData):string[]{
   // Empty assignments and lifecycle edits retain their pre-existing behavior.
   // No pairing, remembered previous save, or delegate-as-successor inference.
   return b.length>0&&JSON.stringify([...a].sort())!==JSON.stringify([...b].sort())&&
-   [...new Set([...a,...b])].every(id=>{const p=before.users.find(u=>u.id===id),n=after.users.find(u=>u.id===id);// A new active shore account can be assigned in its creation transaction.
-     return n && (p ? p.isActive===n.isActive&&p.role===n.role : b.includes(id)&&!a.includes(id));});
+   [...new Set([...a,...b])].every(id=>{
+     const p=before.users.find(u=>u.id===id),n=after.users.find(u=>u.id===id);
+     if(!n)return false;
+     if(!p)return b.includes(id)&&!a.includes(id);
+     // Re-enabling alone is not a handover. An explicit assignment, like a new
+     // account, adds the returning manager on both sides in the same save.
+     if(!p.isActive&&n.isActive)return n.managedVesselIds.includes(v.id)&&!v.assignedUserIds.includes(id)&&
+       after.vessels.some(ship=>ship.id===v.id&&ship.assignedUserIds.includes(id));
+     return p.isActive===n.isActive&&p.role===n.role;
+   });
  }).map(v=>v.id);
 }
 // Match the original meeting selector: saved scope wins; legacy absence falls
@@ -82,8 +90,8 @@ export function canRetainVesselCommonContact(row:{vesselResponsibilities?:Vessel
 
 // Historical references are not picker eligibility, authority, or notification recipients.
 // Only compare the same field on the persisted record. Missing and vessel accounts never qualify.
-export function retainedInactiveContact(user: UserAccount | undefined, previousIds: readonly string[] | undefined, nextIds: readonly string[]): boolean {
-  if (!user || user.isActive !== false || user.role === 'vessel' || !previousIds?.includes(user.id)) return false;
+export function retainedHistoricalContact(user: UserAccount | undefined, previousIds: readonly string[] | undefined, nextIds: readonly string[]): boolean {
+  if (!user || user.role === 'vessel' || !previousIds?.includes(user.id)) return false;
   return nextIds.filter(id => id === user.id).length <= previousIds.filter(id => id === user.id).length;
 }
 
@@ -96,8 +104,7 @@ export function taskContactsValidForSave(
   return ids.every(id => {
     const user = data.users.find(entry => entry.id === id);
     return isEligibleTaskOwner(data.settings?.rolePermissions, user, vessels)
-      || retainedInactiveContact(user, original?.ownerUserIds, ids)
-      || canRetainVesselCommonContact(original, id, original?.ownerUserIds ?? [], user);
+      || retainedHistoricalContact(user, original?.ownerUserIds, ids);
   });
 }
 

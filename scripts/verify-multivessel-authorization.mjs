@@ -91,6 +91,12 @@ try {
   const handedOver = {...prior,ownerUserIds:['old'],vesselResponsibilities:[{vesselId:'v2',managerUserIds:['next']}]};
   assert.equal(valid(handedOver,['old']),true,'保留交接後的原聯絡人');
   assert.equal(valid({...handedOver,vesselIds:['v1']},['old']),false,'交接不授予新船資格');
+  const returned = contacts.users.find(u=>u.id==='former');
+  Object.assign(returned,{isActive:true,managedVesselIds:[]});
+  assert.equal(valid(prior,prior.ownerUserIds),true,'復職未經管原船不阻擋原案保存');
+  assert.equal(valid(undefined,prior.ownerUserIds),false,'復職不取得新增資格');
+  assert.equal(valid({...prior,vesselIds:['v1']},prior.ownerUserIds),false,'未經管不可擴船');
+  assert.equal(valid(prior,[...prior.ownerUserIds,'former']),false,'不可重複加回原聯絡人');
   const notices = buildTaskScopeChangeNotifications(
     users,
     { task:{ id:'t', description:'旧范围', isInternalControl:false, ownerUserIds:['old'] }, vessels:[vessels[0]] },

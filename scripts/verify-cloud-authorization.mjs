@@ -25,6 +25,34 @@ try{
   assert.equal(merged.vessels[0].position.location,'local-position','unaffected actor business work must survive an unrelated account update');
   assert.equal(merged.users.find(user=>user.id===unrelatedUser.id).name,unrelatedUser.name,'unrelated remote account update must be retained');
 
+  // Normalization hides dormant links in a raw vessel; they must not grant access on a later login.
+  const sleeping=structuredClone(base),id='returning-operator';
+  sleeping.users.push({...owner,id,role:'owner',isActive:false,managedVesselIds:[]});
+  const rawDormant=structuredClone(sleeping),rawShip=rawDormant.vessels[0];
+  rawShip.assignedUserIds.push(id,'other-dormant');
+  rawShip.delegateManagers=[{userId:id,isActive:true},{userId:'other-delegate',isActive:false}];
+  rawShip.opaque={keep:true};
+  rawDormant.users.at(-1).managedVesselIds=[rawShip.id]; // old Owner values are hidden by normalization
+  const restored=structuredClone(sleeping);Object.assign(restored.users.at(-1),{role:'operator',isActive:true});
+  const scopes=await server.ssrLoadModule('/src/cloudRecordScopes.ts');
+  for(const build of [patch.buildCloudBlockPatch,scopes.buildRecordScopePatch]){
+    const ops=build(sleeping,restored,rawDormant,'home');
+    assert.throws(()=>auth.alignReactivatedVesselLinks(sleeping,restored,rawDormant,structuredClone(ops),id),auth.CloudPatchAuthorizationError);
+    auth.alignReactivatedVesselLinks(sleeping,restored,rawDormant,ops,owner.id);
+    const updated=patch.applyCloudBlockPatch(rawDormant,ops);
+    assert.deepEqual(updated.users.at(-1).managedVesselIds,[],'returning as operator must not revive a hidden old Owner assignment');
+    assert.deepEqual(updated.vessels[0],{...rawShip,assignedUserIds:rawShip.assignedUserIds.filter(u=>u!==id),delegateManagers:[rawShip.delegateManagers[1]]});
+    const stale=structuredClone(rawDormant);stale.vessels[0].assignedUserIds.push('successor');
+    assert.throws(()=>patch.applyCloudBlockPatch(stale,ops),patch.CloudBlockPatchConflictError);
+    assert.equal(stale.users.at(-1).isActive,false);
+    const reassigned=structuredClone(restored);reassigned.vessels[0].assignedUserIds.push(id);reassigned.users.at(-1).managedVesselIds=[rawShip.id];
+    const selected=build(sleeping,reassigned,rawDormant,'home');
+    auth.alignReactivatedVesselLinks(sleeping,reassigned,rawDormant,selected,owner.id);
+    const vessel=patch.applyCloudBlockPatch(rawDormant,selected).vessels[0];
+    assert.ok(vessel.assignedUserIds.includes(id));assert.ok(vessel.assignedUserIds.includes('other-dormant'));
+    assert.deepEqual(vessel.delegateManagers,[rawShip.delegateManagers[1]]);
+  }
+
   const legacyStorage=structuredClone(base);
   const legacyStoredActor=legacyStorage.users.find(user=>user.id===owner.id);
   delete legacyStoredActor.managedVesselIds;

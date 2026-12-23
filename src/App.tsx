@@ -96,7 +96,7 @@ import { CLOUD_SAVE_QUEUE_SECTION_KEY, CLOUD_SAVE_QUEUE_TTL_SECONDS, CloudSaveQu
 import { internalControlCreationLockKey, internalControlEditLockKey, isInternalControlCreationLockKey, isMeetingCreationLockKey, meetingCreationLockKey, meetingEditLockKey } from './exclusiveItemEditLock';
 import { resolveItemEditSession } from './itemEditSession';
 import { buildCloudBlockPatch, CloudBlockPatchConflictError } from './cloudBlockPatch';
-import { actorStorageAuthorizationGuard, appDataAuthorizationDomainChanged, assertActorAuthorizedForAppDataChange, authorizationDomainGuard } from './cloudAuthorization';
+import { actorStorageAuthorizationGuard, alignReactivatedVesselLinks, appDataAuthorizationDomainChanged, assertActorAuthorizedForAppDataChange, authorizationDomainGuard } from './cloudAuthorization';
 import { classifyCloudSyncFailure, cloudErrorMessage, isCloudStatementTimeout } from './cloudSyncError';
 import { shouldOfferStaleBrowserRecovery } from './staleBrowserRecovery';
 import { APP_VERSION_CHECK_INTERVAL_MS, appRecoveryReloadUrl, appUpdateBlockReason, appVersionReloadUrl, checkForAppVersion } from './appVersionUpdate';
@@ -1001,6 +1001,7 @@ export default function App() {
                 const operations=commandConfig.readMode==='scoped-v1'?buildRecordScopePatch(remote,candidate,storageRemote,commandReadScope):buildCloudBlockPatch(remote,candidate,storageRemote);
                 if(!operations.length){persisted=remote;break;}
                 assertActorAuthorizedForAppDataChange(remote,candidate,actorUserId,pending.shore);
+                alignReactivatedVesselLinks(remote,candidate,storageRemote,operations,actorUserId);
                 const actorGuard=actorStorageAuthorizationGuard(remote,storageRemote,actorUserId);
                 if(!actorGuard)throw new CloudRebaseConflictError(['authorization-domain']);
                 const strictAuthorizationGuard=pending.handoverReadRevision!==undefined

@@ -10,6 +10,17 @@ try{
  d.users=[a,b,c];d.vessels=['s1','s2'].map(id=>({...structuredClone(d.vessels[0]),id,isActive:true,assignedUserIds:['a'],delegateManagers:[]}));d.tasks=[{id:'t',vesselId:'s1',vesselIds:['s1','s2'],ownerUserIds:['a','c'],isClosed:false,statusLogs:[{id:'history',byUserId:'a'}]}];d.internalControlCases=[];d.meetings=[];
  const change=(base,ids)=>{const next=structuredClone(base);next.vessels[0].assignedUserIds=ids;next.users.forEach(u=>u.managedVesselIds=[...u.managedVesselIds.filter(id=>id!=='s1'),...(ids.includes(u.id)?['s1']:[])]);return next;};
  const check=(id,fn)=>{fn();cases.push({caseId:id,layer:'runtime-domain',status:'PASS'});};
+ check('VH-REACTIVATE-ONLY-EXPLICIT-ASSIGNMENT',()=>{
+  const old=structuredClone(d);Object.assign(old.users[1],{isActive:false,managedVesselIds:['s1']});
+  old.internalControlCases=[{id:'open',vesselId:'s1',isClosed:false},{id:'closed',vesselId:'s1',isClosed:true}];
+  const flip=structuredClone(old);flip.users[1].isActive=true;assert.deepEqual(changedVesselTeams(old,flip),[]);
+  const next=change(old,['a','b']);next.users[1].isActive=true;
+  assert.deepEqual(applyVesselManagerHandover(old,next),['s1']);
+  assert.deepEqual(next.tasks[0].vesselResponsibilities,[{vesselId:'s1',managerUserIds:['a','b']},{vesselId:'s2',managerUserIds:['a']}]);
+  assert.deepEqual(next.internalControlCases[0].vesselResponsibilities,[{vesselId:'s1',managerUserIds:['a','b']}]);
+  assert.deepEqual(next.internalControlCases[1],old.internalControlCases[1]);
+  assert.deepEqual(next.tasks[0].ownerUserIds,old.tasks[0].ownerUserIds);assert.deepEqual(next.tasks[0].statusLogs,old.tasks[0].statusLogs);
+ });
  check('VH-NEW-ACCOUNT-WITH-ASSIGNMENT',()=>{
   const old=change(d,['b']);applyVesselManagerHandover(d,old);
   old.internalControlCases=[{id:'ic',vesselId:'s1',isClosed:false},{id:'history',vesselId:'s1',isClosed:true}];
